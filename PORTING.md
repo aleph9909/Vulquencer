@@ -1,65 +1,58 @@
-# Porting and reproducible releases
+# Build and port Vulquencer
 
-## Status
+The source targets a standalone Linux VST2 host on the original ARMv7 MPC
+Live. It descends from Step 32 and retains VST ID `Jq32`, the original
+`Step 32 MIDI Out` ALSA port name and the original sequencer parameter indices.
 
-The original implementation must be imported, not re-created from its feature description. This document describes the release gates; it is not a tested build recipe. Exact compiler, sysroot, SDK, framework, packaging script and dependency versions must be recovered from the original source.
+## Clean build
 
-## Required source and release artifacts
-
-- Complete original source tree, preferably with Git history and the v1.2.0 revision.
-- Original build scripts, build configuration, pinned dependencies and applicable license notices.
-- VST2 interface implementation, host integration, UI skins, control bindings and state serialization.
-- MIDI output/routing implementation, sequencer logic and existing automated tests/host simulator.
-- Original `Vulquencer-1.2.0-MPC-Live-ARMv7.zip`, including all files under `VST2 Plugins`.
-- A documented toolchain and exact clean-build commands, SHA-256 of the distributed archive, and build/test results.
-- The previous Step 32/Vulquencer releases where available, for rollback and state compatibility.
-
-Retain the established plugin identity, parameter IDs, state format, directory layout and MIDI port name unless a deliberate compatibility migration is documented. Do not publish proprietary SDK headers, vendor firmware, credentials, private keys, machine-specific configuration or assets without redistribution rights.
-
-## Build target and portability
-
-The existing release targets 32-bit ARMv7 Linux on the original MPC Live. Treat the original build scripts and tested binary as the reference. Do not substitute an ARM64, x86 or desktop VST build for the ARMv7 standalone package.
-
-Before building for another model:
-
-1. Record the model, exact firmware build, external plugin support, CPU architecture and userspace ABI.
-2. Compare the original plugin's ELF header, floating-point ABI, loader requirements and shared-library dependencies with the target.
-3. Use a matching cross-compiler and compatible sysroot. Preserve the external plugin directory layout, host-facing entry points, skin format and MIDI routing behavior.
-4. Build and stage the entire plugin folder, not just its shared library.
-5. Verify the staged output against the original package structure and test on the exact target. Do not declare a new architecture supported from compilation alone.
-
-Example inspection commands on a Linux development computer, after the source and package are available:
+Use Linux with Git, GCC, Python 3 with Pillow, DejaVu Sans Bold and Zig
+0.15.2. From the checkout:
 
 ```sh
-unzip -t Vulquencer-1.2.0-MPC-Live-ARMv7.zip
-sha256sum Vulquencer-1.2.0-MPC-Live-ARMv7.zip
-unzip -l Vulquencer-1.2.0-MPC-Live-ARMv7.zip
-# Run these against the actual shared library extracted from the archive:
-file /path/to/plugin.so
-readelf -h -A -d /path/to/plugin.so
-readelf -Ws /path/to/plugin.so
+git clone https://github.com/inmusic-software/mpc-plugin-builder-sdk ../sdk
+git -C ../sdk checkout c2a720c87dd68cec2d95fe0382099f9b279c3707
+tools/test.sh
+ASAN_OPTIONS=detect_leaks=0 tools/test.sh --sanitize
+python3 tools/release.py ../sdk --zig /path/to/zig
 ```
 
-Use the original project's documented build commands after import; a generic cross-compiler invocation cannot reconstruct the host integration.
+The script generates the skin assets, links the Cortex-A17 ARMv7 hard-float
+plugin, validates the manifest and bindings, and runs the SDK host simulator.
+It writes the full install ZIP to `dist/`. The install folder contains the
+manifest, version metadata, binary and complete plugin skins. The supplied
+ZIP is a build of this source, with its checksum in
+[releases/SHA256SUMS](releases/SHA256SUMS).
 
-## Release acceptance checklist
+## Port boundaries
 
-- [ ] Source imported; original revision and provenance recorded.
-- [ ] Clean ARMv7 build completes with the documented toolchain.
-- [ ] Plugin archive extracts successfully; complete UI/assets included.
-- [ ] ELF architecture, ABI, dependencies and exported entry points checked.
-- [ ] Plugin loads in standalone External Plugins without crashing.
-- [ ] Transport start, stop, restart, tempo changes and loop boundaries behave correctly.
-- [ ] Step length 1–64, page changes, pitch edits, on/off, velocity and gate work.
-- [ ] Trigger and octave probabilities respect their ranges; octave-up/down selection is mutually exclusive.
-- [ ] Copy page copies all 16 steps and their settings; page 4 offers no next-page copy.
-- [ ] Internal and external MIDI playback continues when the plugin track is selected.
-- [ ] Recording the destination track works; stopping playback produces no stuck notes.
-- [ ] Save/reopen retains state, routing and parameter values.
-- [ ] Previous project compatibility checked; rollback package retained.
-- [ ] License and redistribution review complete.
-- [ ] Release ZIP and checksum published with exact supported hardware/firmware and test status.
+- `src/sequencer.hpp` converts host PPQ and tempo into step and gate events.
+- `src/midi.hpp` queues audio-thread events and writes ALSA MIDI on a worker.
+  The monitor route inside the MPC carries those events to the destination.
+- `src/plugin.cpp` binds the host ABI and parameters, schedules display
+  updates, and serializes state. It reads both 40-byte Step 32 v1 and 332-byte
+  Step 32/Vulquencer v2 chunks. Vulquencer v1.3.0 writes a 342-byte chunk.
+- `src/pattern_files.hpp` writes the portable chunk to numbered slot files.
+  The display worker locates the mounted drive via the loaded shared
+  object's path under `VST2 Plugins`. Pattern saves write a temporary file
+  and replace the slot atomically after the file is synced. Disk work and
+  host refreshes run outside the audio and MIDI callbacks.
+- `tools/skin.py` emits the MPC's five pages from the fixed parameter indices.
 
-## Release conventions
+For a different target, confirm the MPC model, firmware, external plugin
+support, ELF class, ARM float ABI, glibc and available ALSA interface. Build
+and stage the complete plugin folder. Inspect the extracted binary with
+`readelf -h -A -d` and confirm it exports `VSTPluginMain`. A desktop VST build and
+an ARM64 build require separate host testing.
 
-Use versioned archives and Git tags that match the source revision. Publish the original binary package as a GitHub Release asset after verification, rather than mixing untracked build intermediates into source control. Keep earlier release assets available for rollback. Do not label an incomplete import as a functional release.
+## Verification
+
+Local tests cover transport, gate, chance, step editing, copy, legacy
+project recall, default and fixed pitches, MIDI note-offs and numbered file
+save/load including a backed-up file restored under a different number.
+The ARMv7 package also loads and runs in the SDK simulator under QEMU.
+
+On the target MPC, check touchscreen and wheel response, MIDI playback and
+recording while editing, saving to a real USB or SD volume, and loading a
+pattern returned from a PC. Use an older binary with a backup project for
+rollback. Confirm platform-specific behavior before claiming support.

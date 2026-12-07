@@ -1,0 +1,72 @@
+VULQUENCER v1.3.0 • ORIGINAL MPC LIVE • MPC OS 3.10.1+
+
+With the MPC off, move the previous Vulquencer (or Step 32) folder
+outside VST2 Plugins as a backup. Unzip and copy the new
+John Quintero - VST - Vulquencer folder into VST2 Plugins on your drive.
+Keep one copy on mounted drives at a time. Load Vulquencer in the plugin
+browser. It retains the Step 32 plugin ID and reads older saved patterns.
+
+ROUTE MIDI WHILE EDITING
+1. In Preferences > MIDI, set Step 32 MIDI Out to Track ON and Global OFF.
+   The original port name keeps existing destination assignments usable.
+2. On a SEPARATE destination instrument or MIDI track, choose that port as
+   its input and choose channel 1 or All. For an external synth, also assign
+   the destination track's physical MIDI output and synth channel.
+3. Set the DESTINATION track's Monitor to In. Start playback, select the
+   Vulquencer track and open its editor. Leave the destination set to In.
+   Auto follows record arm, which can change when selecting another track.
+   Use Merge if you also want to hear previously recorded events.
+4. For a native take, arm the destination, check that its arm stays lit,
+   and use REC/OVERDUB + PLAY. Monitor In lets you audition without arming;
+   recording requires the arm. If track selection transfers the arm, re-arm
+   the destination in Track View, using multi-arm as needed. On playback
+   disable the destination's live input and choose Auto with the track
+   disarmed to hear only the recorded notes. Confirm the take in Grid View.
+
+CONTROLS
+Use the four page tabs. Tap the body of a step, then turn the main wheel
+to change its pitch one semitone per detent. The magenta outline marks the
+selection. A pale pink underline and Playing readout mark the transport step.
+Tap the separate ON/OFF button to toggle that step. Tap a value in the
+bottom editor and turn the wheel. New patterns use 64 steps. Each page remembers its selected cell.
+On pages 1–3, tap Copy to Page 2, 3 or 4 to replace all sixteen steps on
+the next page, including rests and all per-step settings. The current page
+stays open. Raise Sequence length if you want the copied steps to play.
+At the top, tap the value beside Sequence length (1–64) or Gate (1–100%).
+
+Velocity sets the MIDI velocity for that step. Trigger chance sets the
+chance it plays. Up and down share a 100% budget; lower one to make room
+for the other. Each triggered note can move once by one octave. If that
+octave falls outside MIDI 0–127, the original pitch plays. Middle C is C3.
+
+DEFAULT PITCH AND PATTERN BACKUPS
+On a sequencer page, tap Default pitch and turn the wheel. Steps still
+using the default follow that change. Tap Use Default to return the
+selected step to the global pitch. Earlier patterns treat C3 as the
+original default. Copy preserves default and individually set pitches.
+
+Open Patterns and select a Slot from 01 to 32. Save Pattern replaces that
+slot. Load Pattern recalls it into the current track. Wait for the
+confirmation on screen before ejecting the drive. The files are at the
+root of the same drive as the plugin in “Vulquencer Patterns”. Copy the
+folder to your PC as a backup. To restore a file on the MPC, copy it back
+under a name such as Pattern-01.vqp through Pattern-32.vqp. Use an empty
+slot number to avoid overwriting a pattern already on the drive.
+Use a writable SD card or USB drive for easy access from the PC.
+
+PROJECTS AND ROLLBACK
+Open an existing project and use Save As for the first Vulquencer copy.
+Vulquencer reads earlier projects. Earlier plugins need the older project backup. For v1.0.0 patterns, the first
+32 steps, length, gate and velocity are imported. To roll back, power off,
+move Vulquencer outside VST2 Plugins and restore the backed-up plugin folder.
+
+FIRST HARDWARE PASS
+Try a four-bar MPC sequence so all 64 sixteenths can play. With count-in
+off, toggle steps 1 and 64, check the wheel and the page-4 editor, then
+set one note to 100% octave up. Switch between tracks with transport
+running, stop on a held note, record a short take, and reopen a saved copy.
+If sound drops while editing, watch Playing and the destination MIDI
+activity. A moving Vulquencer playhead confirms ongoing transport callbacks.
+Check Monitor In, the input port and channel. "No MIDI" indicates the
+ALSA source could not open. A frozen playhead warrants checking the host
+transport or UI refresh separately.

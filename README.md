@@ -1,53 +1,53 @@
 # Vulquencer
 
-A minimal, hardware-oriented MIDI step sequencer for the Akai MPC Live, originally developed as Step 32. Designed for standalone operation with the MPC touchscreen and data wheel.
+A 64-step MIDI sequencer for the original Akai MPC Live in standalone mode.
+Built for the touchscreen and main data wheel. The current package targets
+ARMv7 and requires MPC OS 3.10.1 or later with External Plugin Support.
 
-**Repository status:** Documentation bootstrap. The original v1.2.0 plugin package and source have not yet been imported. There is no downloadable release in this repository yet.
+**Download [Vulquencer 1.3.0 for the original MPC Live](releases/Vulquencer-1.3.0-MPC-Live-ARMv7.zip).**
+For rollback, keep a copy of [Vulquencer 1.2.0](releases/Vulquencer-1.2.0-MPC-Live-ARMv7.zip).
+See the [release checksums](releases/SHA256SUMS).
 
-## Features (v1.2.0)
+## Install and route
 
-- 1–64 steps, arranged in four pages of 16.
-- Per-step enable/disable, pitch (note and octave), velocity, trigger probability, octave-up and octave-down probability.
-- Global gate and velocity controls.
-- Data-wheel pitch editing, selected-step and playback-position indicators.
-- Copy the current 16-step page to the next page (pages 1–3).
-- Black and magenta interface.
-- MIDI routing to internal or external instruments, including while editing the plugin.
-- Project state save and recall.
+1. Unzip the download. Copy `John Quintero - VST - Vulquencer` into
+   `VST2 Plugins` at the root of a writable SD card or USB drive. When upgrading,
+   keep the older plugin folder outside `VST2 Plugins`.
+2. Enable **External Plugin Support** under **Preferences → Enhancements**,
+   then add Vulquencer to a plugin track.
+3. In **Preferences → MIDI / Sync**, enable **Track** and disable **Global**
+   on **Step 32 MIDI Out**. Set the destination track's input to that port,
+   channel 1 or All. Set its monitor to **In**. The destination can be
+   an internal instrument or a MIDI track routed to an external synth.
 
-## Compatibility
+For editing, recording and rollback instructions, see [INSTALL.txt](docs/INSTALL.txt).
 
-The original target is the first-generation MPC Live, standalone, with MPC OS 3.10.1 or later as the development target, using an environment that supports external Linux VST2 plugins. The delivered build was ARMv7. This is not a claim of compatibility with every MPC OS version, stock firmware configuration, MPC model or desktop DAW. Other hardware and OS combinations require testing.
+## Edit and back up patterns
 
-## Installation (once the original release is imported)
+- Four pages of 16 steps, with pitch, velocity, probability and octave
+  chance per step. Tap a pitch and turn the data wheel in semitones.
+- **Default pitch** updates every step still using it. Turn a step's
+  own pitch to set it independently. Tap **Use Default** to put the
+  selected step back on the global pitch. Copies preserve that behavior.
+- Tap **Patterns**, select **Slot** 01–32, then tap **Save Pattern** or
+  **Load Pattern**. Saving replaces that slot. Files are stored in
+  `Vulquencer Patterns` at the root of the plugin's drive.
+- Back up the folder on your PC, or copy it to another MPC plugin drive.
+  On restore, keep the filename format `Pattern-01.vqp` through
+  `Pattern-32.vqp`. Use an unused number to import a pattern as a new slot.
 
-1. Obtain `Vulquencer-1.2.0-MPC-Live-ARMv7.zip`.
-2. Extract the archive. Preserve its `VST2 Plugins` directory structure and all plugin assets.
-3. Back up the previous `John Quintero - VST - Step 32` folder if upgrading. Retain the old version separately for project rollback.
-4. Copy `John Quintero - VST - Vulquencer` into the `VST2 Plugins` directory on the SD card or USB drive used by the MPC.
-5. On a compatible MPC environment, enable External Plugin Support under Menu → Preferences → Enhancements, if needed.
-6. Add Vulquencer to a plugin track through External Plugins. Test it in a new project before opening important existing projects.
+The sequencer state also saves with the MPC project. Older projects open
+with **C3** as the default pitch. Older C3 steps follow it and other pitches
+keep their programmed value. Save a copy of an older project before
+resaving in this version if you intend to reopen it with an older binary.
 
-No firmware installation, system partition modification or root access is part of this plugin-copy procedure. If External Plugin Support is unavailable, stop and consult the documentation for your exact environment rather than modifying firmware based on this README.
+## Development
 
-## MIDI routing
+See [PORTING.md](PORTING.md) for the pinned SDK, build commands, ABI and
+test coverage. Earlier versions were exercised on the original MPC Live.
+This release passed local tests and ARMv7 emulation. Its new touchscreen
+controls and writes to a physical MPC drive still need a hardware pass.
 
-The MIDI output port retains its original name, **Step 32 MIDI Out**, despite the plugin rename.
-
-1. Open Menu → Preferences → MIDI/Sync → Input Ports.
-2. For Step 32 MIDI Out, turn Global OFF and Track ON.
-3. On a separate destination track, set MIDI input to Step 32 MIDI Out, input channel to All, and monitoring to In.
-4. Select an internal instrument or configure an external MIDI output port/channel on the destination track.
-5. Start the MPC transport. Return to Vulquencer and confirm that notes continue while editing the plugin. Arm the destination track if you want to record the generated notes.
-
-Avoid routing the destination back into Vulquencer or duplicating the input through global routing.
-
-## Development and porting
-
-See [PORTING.md](PORTING.md) for the import requirements, build verification and hardware validation checklist.
-
-The earlier Step 32 versions were tested by the developer on the original MPC Live. The v1.2.0 page-copy implementation was reported to pass host simulation, state round-trip and ARMv7 checks; physical touchscreen validation of that specific release is not established here.
-
-## License
-
-No license has been selected for this repository yet. Third-party code and assets must retain their original licenses. Do not assume that public visibility grants redistribution rights.
+The bundled SDK ABI header is MIT-licensed. See
+[vendor/inmusic-sdk-LICENSE](vendor/inmusic-sdk-LICENSE). A license for the
+Vulquencer-specific source has not been selected.

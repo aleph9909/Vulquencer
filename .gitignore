@@ -1,0 +1,4 @@
+build/
+dist/
+skins/
+__pycache__/
