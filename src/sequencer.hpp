@@ -10,7 +10,7 @@ namespace step32 {
 struct Step {
     uint8_t note = 60;
     bool enabled = false;
-    uint8_t velocity = 100, chance = 100, up = 0, down = 0;
+    uint8_t velocity = 100, chance = 100, up = 0, down = 0, gate = 0;
 };
 struct Pattern {
     std::array<Step, 64> steps{};
@@ -149,7 +149,7 @@ private:
             }
             if (send(Note{static_cast<uint8_t>(pitch), cell.velocity})) {
                 sounding_ = pitch;
-                offAt_ = beat + pattern.gate * 0.0025;
+                offAt_ = beat + (cell.gate ? cell.gate : pattern.gate) * 0.0025;
             }
         }
         if (sounding_ >= 0 && offAt_ < to - epsilon) release(send);

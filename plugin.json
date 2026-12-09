@@ -1,7 +1,7 @@
 {
   "name": "Vulquencer",
   "manufacturer": "John Quintero",
-  "version": "1.3.0",
+  "version": "2.0.0",
   "format": "vst2",
   "kind": "instrument",
   "uid": "Jq32",
@@ -9,5 +9,5 @@
   "numInputs": 0,
   "numOutputs": 2,
   "file32": "VST/step-32-arm32.so",
-  "description": "A silent 64-step MIDI sequencer with a routable ALSA output."
+  "description": "A 64-step MIDI sequencer with separate note outputs and a Volca FM2 editor."
 }

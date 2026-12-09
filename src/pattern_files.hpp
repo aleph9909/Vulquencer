@@ -16,7 +16,8 @@
 namespace step32 {
 
 constexpr int patternSlots = 32;
-enum class PatternStatus { Ready, Saved, Loaded, Empty, NoDrive, Invalid, Failed };
+enum class Recall { LegacyCombined, Midi, Patch, Project };
+enum class PatternStatus { Ready, Saved, Loaded, Empty, NoDrive, Invalid, Failed, BankMissing, VoiceLoaded, UserBankMissing };
 
 class PatternFiles {
 public:
@@ -30,19 +31,21 @@ public:
         *rootEnd = '\0';
         const auto n = std::snprintf(folder_.data(), folder_.size(), "%s/Vulquencer Patterns", path.data());
         if (n < 0 || size_t(n) >= folder_.size()) folder_[0] = '\0';
+        const auto old = std::snprintf(fmFolder_.data(), fmFolder_.size(), "%s/FMQuencer Patterns", path.data());
+        if (old < 0 || size_t(old) >= fmFolder_.size()) fmFolder_[0] = '\0';
     }
 
     bool located() const { return folder_[0] != '\0'; }
 
-    PatternStatus save(int slot, const uint8_t* data, size_t size) const
+    PatternStatus save(Recall kind, int slot, const uint8_t* data, size_t size) const
     {
         if (!located()) return PatternStatus::NoDrive;
         if (mkdir(folder_.data(), 0775) != 0 && errno != EEXIST) return PatternStatus::Failed;
-        const int dir = openFolder();
+        const int dir = openFolder(folder_.data());
         if (dir < 0) return PatternStatus::Failed;
 
         char file[24], temp[48];
-        filename(slot, file);
+        filename(kind, slot, file);
         std::snprintf(temp, sizeof(temp), ".pattern-%ld-%u.tmp", long(getpid()), serial_.fetch_add(1));
         const int fd = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0664);
         if (fd < 0) {
@@ -58,13 +61,34 @@ public:
         return ok ? PatternStatus::Saved : PatternStatus::Failed;
     }
 
-    PatternStatus load(int slot, uint8_t* data, size_t capacity, size_t& size) const
+    PatternStatus load(Recall kind, int slot, uint8_t* data, size_t capacity, size_t& size) const
+    {
+        char file[24];
+        filename(kind, slot, file);
+        return readFile(file, data, capacity, size);
+    }
+
+    PatternStatus loadLegacyMidi(int slot, uint8_t* data, size_t capacity, size_t& size) const
+    {
+        char file[24];
+        std::snprintf(file, sizeof(file), "Pattern-%02u.vqp", unsigned(slot) % 100);
+        return readFile(file, data, capacity, size);
+    }
+
+    PatternStatus readFile(const char* file, uint8_t* data, size_t capacity, size_t& size) const
     {
         if (!located()) return PatternStatus::NoDrive;
-        const int dir = openFolder();
+        const auto status = readFrom(folder_.data(), file, data, capacity, size);
+        if (status == PatternStatus::Empty && fmFolder_[0])
+            return readFrom(fmFolder_.data(), file, data, capacity, size);
+        return status;
+    }
+
+private:
+    static PatternStatus readFrom(const char* folder, const char* file, uint8_t* data, size_t capacity, size_t& size)
+    {
+        const int dir = openFolder(folder);
         if (dir < 0) return errno == ENOENT ? PatternStatus::Empty : PatternStatus::Failed;
-        char file[24];
-        filename(slot, file);
         const int fd = openat(dir, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         const int error = errno;
         close(dir);
@@ -89,12 +113,12 @@ public:
         return size == static_cast<uint64_t>(st.st_size) ? PatternStatus::Loaded : PatternStatus::Invalid;
     }
 
-private:
-    int openFolder() const { return openat(AT_FDCWD, folder_.data(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); }
+    static int openFolder(const char* folder) { return openat(AT_FDCWD, folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); }
 
-    static void filename(int slot, char (&file)[24])
+    static void filename(Recall kind, int slot, char (&file)[24])
     {
-        std::snprintf(file, sizeof(file), "Pattern-%02u.vqp", unsigned(slot) % 100);
+        constexpr const char* formats[] = {"Pattern-%02u.fqp", "MIDI-%02u.fqs", "Patch-%02u.fqv"};
+        std::snprintf(file, sizeof(file), formats[unsigned(kind)], unsigned(slot) % 100);
     }
 
     static bool writeAll(int fd, const uint8_t* data, size_t size)
@@ -108,7 +132,7 @@ private:
     }
 
     inline static std::atomic<unsigned> serial_{0};
-    std::array<char, PATH_MAX> folder_{};
+    std::array<char, PATH_MAX> folder_{}, fmFolder_{};
 };
 
 }

@@ -2,7 +2,8 @@
 
 The source targets a standalone Linux VST2 host on the original ARMv7 MPC
 Live. It descends from Step 32 and retains VST ID `Jq32`, the original
-`Step 32 MIDI Out` ALSA port name and the original sequencer parameter indices.
+`Step 32 MIDI Out` ALSA port name and the original core step parameter indices. Vulquencer 2 brings in the optional
+FM editor and two MIDI note outputs from FMQuencer 1.7.2.
 
 ## Clean build
 
@@ -30,14 +31,15 @@ ZIP is a build of this source, with its checksum in
 - `src/midi.hpp` queues audio-thread events and writes ALSA MIDI on a worker.
   The monitor route inside the MPC carries those events to the destination.
 - `src/plugin.cpp` binds the host ABI and parameters, schedules display
-  updates, and serializes state. It reads both 40-byte Step 32 v1 and 332-byte
-  Step 32/Vulquencer v2 chunks. Vulquencer v1.3.0 writes a 342-byte chunk.
+  updates, and serializes state. It accepts Step 32, Vulquencer 1.x and
+  FMQuencer project chunks. The old 342-byte Vulquencer chunk stores default
+  pitch and pattern slot information, independent of the FM routing layout.
 - `src/pattern_files.hpp` writes the portable chunk to numbered slot files.
   The display worker locates the mounted drive via the loaded shared
   object's path under `VST2 Plugins`. Pattern saves write a temporary file
   and replace the slot atomically after the file is synced. Disk work and
   host refreshes run outside the audio and MIDI callbacks.
-- `tools/skin.py` emits the MPC's five pages from the fixed parameter indices.
+- `tools/skin.py` emits the MPC's sequencer, FM and registry pages from the fixed parameter indices.
 
 For a different target, confirm the MPC model, firmware, external plugin
 support, ELF class, ARM float ABI, glibc and available ALSA interface. Build

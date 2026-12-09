@@ -1,53 +1,62 @@
-# Vulquencer
+# Vulquencer 2.0.0
 
-A 64-step MIDI sequencer for the original Akai MPC Live in standalone mode.
-Built for the touchscreen and main data wheel. The current package targets
-ARMv7 and requires MPC OS 3.10.1 or later with External Plugin Support.
+An ARMv7 sequencer and optional one-way Volca FM2 editor for the original
+standalone MPC Live. Version 2.0.0 brings the FMQuencer 1.7.2 feature set
+into Vulquencer, including per-step note length, operator routing diagrams,
+DX7 voice loading, and separate pattern and patch registries.
 
-**Download [Vulquencer 1.3.0 for the original MPC Live](releases/Vulquencer-1.3.0-MPC-Live-ARMv7.zip).**
-For rollback, keep a copy of [Vulquencer 1.2.0](releases/Vulquencer-1.2.0-MPC-Live-ARMv7.zip).
-See the [release checksums](releases/SHA256SUMS).
+[Download the MPC Live install ZIP](../../raw/main/releases/Vulquencer-2.0.0-MPC-Live-ARMv7.zip)
+and see [installation and migration](docs/INSTALL.txt).
 
-## Install and route
+The four sequencer pages retain the 64-step engine, chance, octave variation,
+and page copy. Note B mirrors the pattern on its own notes-only output.
+The Volca track carries sequencer notes. Both sound-control CC and voice
+SysEx go directly to the physical MPC MIDI OUT selected under FM Out, following
+the ALSA approach used by [Sysex Bandit](https://github.com/dreamstaticsounds/sysex-bandit).
+The editor uses a single outbound MIDI cable. Send Voice sends the six-operator
+voice and recalls the two effects and algorithm on activation.
 
-1. Unzip the download. Copy `John Quintero - VST - Vulquencer` into
-   `VST2 Plugins` at the root of a writable SD card or USB drive. When upgrading,
-   keep the older plugin folder outside `VST2 Plugins`.
-2. Enable **External Plugin Support** under **Preferences → Enhancements**,
-   then add Vulquencer to a plugin track.
-3. In **Preferences → MIDI / Sync**, enable **Track** and disable **Global**
-   on **Step 32 MIDI Out**. Set the destination track's input to that port,
-   channel 1 or All. Set its monitor to **In**. The destination can be
-   an internal instrument or a MIDI track routed to an external synth.
+The Volca tab controls the sound currently loaded on the Volca using CC.
+The six operator sub-tabs have fixed, independent parameter indices and
+Q-Link mappings. Each has sixteen numeric controls. The four rate rows show the level
+transition, and the level rows identify the attack, intermediate, held and release targets. They edit a
+local voice starting from a basic additive patch. Enable Send Voice to load
+that voice into the Volca's temporary edit buffer and send operator edits after a short pause in movement.
+Zero OP Envelope clears the displayed operator’s four rates and four levels. The supported Korg messages and packed voice layout
+are in the [FM2 MIDI implementation](https://cdn.korg.com/us/support/download/files/b0ec4b721695a217d1ecaa248a93ab78.txt).
 
-For editing, recording and rollback instructions, see [INSTALL.txt](docs/INSTALL.txt).
+The audio callback uses fixed-size note queues and lock-free parameters.
+The MIDI worker packs and sends CC and voice messages. Projects store the
+sequence, routing and local voice. Restoring a project disarms the voice
+sender and leaves the hardware sound untouched until you enable Send Voice.
 
-## Edit and back up patterns
+On any sequencer page, **Default pitch** changes steps that follow the
+default. **Use Default** returns the selected step to that pitch. The
+**Patterns** tab has separate Pattern and Patch slot selectors with 32 slots
+each. Use FM Editor Off to hide the patch registry and DX7 voice browser.
+With Send Voice on, a patch recall goes to the Volca while the pattern
+keeps playing. Copy **Vulquencer Patterns** from the plugin drive to a PC
+for backups. The two registries can each read their part of an old
+combined save if that slot has no separate file.
 
-- Four pages of 16 steps, with pitch, velocity, probability and octave
-  chance per step. Tap a pitch and turn the data wheel in semitones.
-- **Default pitch** updates every step still using it. Turn a step's
-  own pitch to set it independently. Tap **Use Default** to put the
-  selected step back on the global pitch. Copies preserve that behavior.
-- Tap **Patterns**, select **Slot** 01–32, then tap **Save Pattern** or
-  **Load Pattern**. Saving replaces that slot. Files are stored in
-  `Vulquencer Patterns` at the root of the plugin's drive.
-- Back up the folder on your PC, or copy it to another MPC plugin drive.
-  On restore, keep the filename format `Pattern-01.vqp` through
-  `Pattern-32.vqp`. Use an unused number to import a pattern as a new slot.
+The Patterns page also loads individual Industrial & Metal DX7 voices. See
+INSTALL.txt for the bank download and placement. Imported voices retain the
+original DX7 parameters, including those without editor controls. To run the
+real-bank integration test, set VULQUENCER_TEST_BANK to the downloaded file.
 
-The sequencer state also saves with the MPC project. Older projects open
-with **C3** as the default pitch. Older C3 steps follow it and other pitches
-keep their programmed value. Save a copy of an older project before
-resaving in this version if you intend to reopen it with an older binary.
+## Rebuild and test
 
-## Development
+Linux, Git, Python 3 with Pillow, DejaVu Sans Bold, GCC and Zig 0.15.2.
 
-See [PORTING.md](PORTING.md) for the pinned SDK, build commands, ABI and
-test coverage. Earlier versions were exercised on the original MPC Live.
-This release passed local tests and ARMv7 emulation. Its new touchscreen
-controls and writes to a physical MPC drive still need a hardware pass.
+```sh
+git clone https://github.com/inmusic-software/mpc-plugin-builder-sdk ../sdk
+git -C ../sdk checkout c2a720c87dd68cec2d95fe0382099f9b279c3707
+tools/test.sh
+tools/test.sh --sanitize
+python3 tools/release.py ../sdk --zig /path/to/zig
+```
 
-The bundled SDK ABI header is MIT-licensed. See
-[vendor/inmusic-sdk-LICENSE](vendor/inmusic-sdk-LICENSE). A license for the
-Vulquencer-specific source has not been selected.
+The SDK ABI license is in vendor/inmusic-sdk-LICENSE. Tests use a simulated
+ALSA endpoint and exercise transport, channel isolation, one-way CC and
+SysEx, and legacy project restore. Physical Q-Link and MPC MIDI routing are
+covered by the hardware checks in INSTALL.txt.

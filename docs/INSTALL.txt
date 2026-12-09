@@ -1,72 +1,152 @@
-VULQUENCER v1.3.0 • ORIGINAL MPC LIVE • MPC OS 3.10.1+
+VULQUENCER 2.0.0
+Original MPC Live • Standalone • MPC OS 3.10.1+
 
-With the MPC off, move the previous Vulquencer (or Step 32) folder
-outside VST2 Plugins as a backup. Unzip and copy the new
-John Quintero - VST - Vulquencer folder into VST2 Plugins on your drive.
-Keep one copy on mounted drives at a time. Load Vulquencer in the plugin
-browser. It retains the Step 32 plugin ID and reads older saved patterns.
+INSTALL
+With the MPC off, replace the John Quintero - VST - Vulquencer folder in
+VST2 Plugins with the folder from the ZIP. Keep the previous folder outside
+VST2 Plugins for rollback. Vulquencer 2.0.0 includes the FM editor from
+FMQuencer 1.7.2 and retains Vulquencer’s Jq32 plugin ID and Step 32 MIDI Out.
+Old Vulquencer projects open with FM Editor off. An MPC track saved as
+FMQuencer uses a separate plugin ID. To move its sound and sequence to
+Vulquencer, save them to slots in FMQuencer and load them from Vulquencer.
 
-ROUTE MIDI WHILE EDITING
-1. In Preferences > MIDI, set Step 32 MIDI Out to Track ON and Global OFF.
-   The original port name keeps existing destination assignments usable.
-2. On a SEPARATE destination instrument or MIDI track, choose that port as
-   its input and choose channel 1 or All. For an external synth, also assign
-   the destination track's physical MIDI output and synth channel.
-3. Set the DESTINATION track's Monitor to In. Start playback, select the
-   Vulquencer track and open its editor. Leave the destination set to In.
-   Auto follows record arm, which can change when selecting another track.
-   Use Merge if you also want to hear previously recorded events.
-4. For a native take, arm the destination, check that its arm stays lit,
-   and use REC/OVERDUB + PLAY. Monitor In lets you audition without arming;
-   recording requires the arm. If track selection transfers the arm, re-arm
-   the destination in Track View, using multi-arm as needed. On playback
-   disable the destination's live input and choose Auto with the track
-   disarmed to hear only the recorded notes. Confirm the take in Grid View.
+ONE-WAY MIDI CONNECTION
+1. Connect the MPC's physical MIDI OUT A or B to Volca FM2 MIDI IN with
+   a 3.5 mm Type A MIDI adapter. Tap FM Out on the Volca page
+   and use the MPC wheel to choose the jack you plugged into. On the Volca,
+   enable MIDI ShortMessage for notes and CC.
+2. Enable Track and disable Global for the Step 32 MIDI Out input.
+   The Volca destination MIDI track takes Step 32 MIDI Out as its input,
+   channel All, Monitor In. Enable Track for the physical MPC output in
+   Preferences > MIDI / Sync, and select that output and the Volca's channel
+   on the track. This track carries sequencer notes and supports native note recording.
+3. On the Volca page, set Volca notes and FM2 channel to the Volca's receive
+   channel. The former controls the sequencer notes. The latter controls
+   both the CC and operator editor messages.
+4. To layer the OB-6, connect the other physical MPC output to the OB-6.
+   Enable Track and disable Global for Step 32 Note B. On a separate
+   OB-6 destination track, choose Step 32 Note B as input, Monitor In, and
+   select the OB-6's physical jack and channel as the track output. Set Note B
+   in Vulquencer to the OB-6 channel. Note B carries notes only.
 
-CONTROLS
-Use the four page tabs. Tap the body of a step, then turn the main wheel
-to change its pitch one semitone per detent. The magenta outline marks the
-selection. A pale pink underline and Playing readout mark the transport step.
-Tap the separate ON/OFF button to toggle that step. Tap a value in the
-bottom editor and turn the wheel. New patterns use 64 steps. Each page remembers its selected cell.
-On pages 1–3, tap Copy to Page 2, 3 or 4 to replace all sixteen steps on
-the next page, including rests and all per-step settings. The current page
-stays open. Raise Sequence length if you want the copied steps to play.
-At the top, tap the value beside Sequence length (1–64) or Gate (1–100%).
+TRANSPORT STOP
+Select the physical jack connected to the Volca under FM Out (MPC B for
+a cable on OUT B). Set MIDI Clock Src to Auto on the Volca to receive MIDI
+Stop. Note-offs follow each original note route. Transport Stop also goes
+directly to the selected Volca jack, along with All Notes Off on the FM2
+channel. This also releases manually held notes on that channel. Long
+envelope releases and reverb tails can still be audible.
 
-Velocity sets the MIDI velocity for that step. Trigger chance sets the
-chance it plays. Up and down share a 100% budget; lower one to make room
-for the other. Each triggered note can move once by one octave. If that
-octave falls outside MIDI 0–127, the original pitch plays. Middle C is C3.
+CONTROL THE VOLCA'S LOADED SOUND
+Open Volca. A knob turn sends a MIDI CC immediately for modulator/carrier
+attack and decay, LFO rate and pitch depth, chorus or reverb. The values
+shown are the MPC settings. Algorithm on the Volca page uses CC48 even
+with Send Voice off and shares its value with every operator page. Touch a value to choose its Q-Link bank. The four
+Q-Links map to the four values in that column, top to bottom.
 
-DEFAULT PITCH AND PATTERN BACKUPS
-On a sequencer page, tap Default pitch and turn the wheel. Steps still
-using the default follow that change. Tap Use Default to return the
-selected step to the global pitch. Earlier patterns treat C3 as the
-original default. Copy preserves default and individually set pitches.
+BUILD A VOICE ON THE MPC
+Tap OP 1 to open the first operator. Tap that same bottom tab again to cycle
+through OP 2 to OP 6. Each operator has its own output, tuning, envelope and
+on/off values. Algorithm and Feedback are shared by the voice.
+The diagram on Volca and each Operator page follows the Algorithm value.
+Carriers connect to the audio output. Modulators connect to other operators.
+The feedback label shows where the selected algorithm routes feedback.
+Tap a value and turn the wheel, or use the column's Q-Links. Higher rates
+move faster. On key-down, R1 moves from L4 to L1, R2 continues to L2,
+and R3 moves to L3, which holds while the key stays down. On key-up, R4
+moves from the current level toward L4. L4 is also the next starting level.
+A carrier envelope shapes volume. A modulator envelope shapes tone.
+Zero OP Envelope sets the eight envelope values of the displayed operator to
+zero. With Send Voice on, the edit goes to the Volca. All-zero levels silence
+that operator. After a short pause in editing (75 ms), the MPC sends
+the edited voice. Knob changes made during a send are delivered afterward.
+Send Voice starts off. Switch it on to send the MPC's voice to the Volca's
+temporary edit buffer. That replaces the currently loaded temporary sound.
+Keep Send Voice on while alternating between the main and operator pages.
+Switching a page alone sends no sound settings.
+Wheel and Q-Link edits update the same stored operator values.
+Knob edits then send automatically after a short pause. Voice messages go
+directly to the selected physical FM Out jack. Changing the jack turns
+Send Voice off until you switch it on again.
+The first time you use it, the MPC starts from a basic additive voice. Save
+a finished sound on the Volca if you want it in a Volca memory slot. The MPC
+project also saves its local voice and the CC knob positions. Reopening a
+project restores FM Out and starts with Send Voice off.
 
-Open Patterns and select a Slot from 01 to 32. Save Pattern replaces that
-slot. Load Pattern recalls it into the current track. Wait for the
-confirmation on screen before ejecting the drive. The files are at the
-root of the same drive as the plugin in “Vulquencer Patterns”. Copy the
-folder to your PC as a backup. To restore a file on the MPC, copy it back
-under a name such as Pattern-01.vqp through Pattern-32.vqp. Use an empty
-slot number to avoid overwriting a pattern already on the drive.
-Use a writable SD card or USB drive for easy access from the PC.
+DEFAULT PITCH
+On any sequencer page, tap Default pitch and turn the MPC wheel. Steps that
+follow it move together. Editing a step's pitch sets it individually. Tap
+Use Default to return the selected step to the global pitch. C3 notes in
+older projects start as followers. Copy to Page preserves both kinds of pitch.
 
-PROJECTS AND ROLLBACK
-Open an existing project and use Save As for the first Vulquencer copy.
-Vulquencer reads earlier projects. Earlier plugins need the older project backup. For v1.0.0 patterns, the first
-32 steps, length, gate and velocity are imported. To roll back, power off,
-move Vulquencer outside VST2 Plugins and restore the backed-up plugin folder.
+SAVE AND BACK UP PATTERNS
+1. Open Patterns. Select Pattern slot 01–32, then tap Save Pattern or
+   Load Pattern. This registry stores your sequence and note lengths.
+2. With FM Editor on, select Patch slot 01–32, then tap Save Patch or
+   Load Patch. This registry stores the voice and effects. With Send Voice
+   on, Load Patch sends that sound to the Volca. Patch loading leaves the
+   sequence running. Pattern loading retains the current voice and the
+   Send Voice setting. Both keep the current MIDI routing.
+3. Copy Vulquencer Patterns from the root of the MPC drive to your PC.
+   Pattern files are MIDI-01.fqs through MIDI-32.fqs. Patch files are
+   Patch-01.fqv through Patch-32.fqv. The numbers are independent.
+4. Older Pattern-01.fqp through Pattern-32.fqp files are read-only.
+   When a separate file is absent, each registry can load its own
+   data from the old combined save at the same number. Save through
+   the registry to make a separate copy. Keep the old file if you
+   want to access both parts in FMQuencer.
+5. Vulquencer reads older Pattern-XX.vqp files and checks FMQuencer Patterns
+   when the requested file is absent from Vulquencer Patterns. New writes
+   go to Vulquencer Patterns. Back up both folders if you use both.
 
-FIRST HARDWARE PASS
-Try a four-bar MPC sequence so all 64 sixteenths can play. With count-in
-off, toggle steps 1 and 64, check the wheel and the page-4 editor, then
-set one note to 100% octave up. Switch between tracks with transport
-running, stop on a held note, record a short take, and reopen a saved copy.
-If sound drops while editing, watch Playing and the destination MIDI
-activity. A moving Vulquencer playhead confirms ongoing transport callbacks.
-Check Monitor In, the input port and channel. "No MIDI" indicates the
-ALSA source could not open. A frozen playhead warrants checking the host
-transport or UI refresh separately.
+FIRST HARDWARE CHECK
+Open Vulquencer on a fresh track. Select OP 1, turn on Send Voice and play a
+note on the Volca. Turn Coarse from 1 to 2 and play the same note again.
+The starter voice should sound one octave higher. Voice sent means ALSA
+accepted the message for the selected physical jack. FM jack missing
+means the plugin found no unique writable hardware port with that name.
+No return cable is needed. For this release, also check the Patterns tab,
+save and reload a slot, and verify the folder on a PC. Turn Default pitch
+with one individually pitched step and check that it stays where you set it.
+On OP 1, edit R2 and L2 with the wheel and Q-Links. Switch to OP 2 and
+back and check that OP 1 kept both values. Try a small Carrier decay change
+on Volca, then change OP 1 by one increment and play the same note again.
+
+INDUSTRIAL & METAL VOICE LIBRARY
+Download FM-1_industrial.syx from the curator at
+https://raw.githubusercontent.com/mene311/fm1-banks/f47b11b9035be0dfe7f899aec90798dccbcde9ee/banks/FM-1_industrial.syx
+Copy the file to Vulquencer Patterns at the root of the plugin drive.
+Create that folder if needed. This release recognizes the 32-voice edition
+linked above. The patches and audio previews are available separately at
+https://mene311.github.io/fm1-banks/ and the original authors retain ownership.
+
+Open Patterns, tap the voice name, turn the wheel, then tap Load Voice.
+Browsing only selects a name. Load Voice replaces the local sound and keeps
+the running sequence, MIDI routing and pattern slots. If Send Voice is on,
+the new sound goes to the Volca temporary edit buffer. With it off, you can
+edit locally and turn it on later. Original DX7 patches load with neutral
+Volca envelope offsets, all six operators enabled, and chorus/reverb at zero.
+Save Patch to a spare slot to keep a variation. Project and slot
+saves include the entire imported voice, so recall works without the bank.
+Versions before 1.6 cannot open saves that include an imported DX7 voice.
+
+To use a different shared DX7 bank, copy a standard 32-voice Yamaha bulk
+dump (4104 bytes) into the same folder as User.syx. After the 32 named
+Industrial entries, the selector lists User bank 01 through 32 in file order.
+
+NOTE LENGTH AND FM EDITOR
+Select a step and edit Note length at the bottom of the sequencer page.
+Global uses the top Gate setting. 1–100% sets the fraction of that step
+the note stays held before MIDI Note Off. The synth controls the release
+tail after Note Off. Page Copy copies note lengths along with the other
+step settings. Save slots and projects retain per-step settings.
+FM Editor Off hides the voice-editing controls and stops FM sound messages.
+The Volca tab still exposes Note A and Note B routing. Both note outputs
+continue sequencing. Turn FM Editor back on, then turn Send Voice on
+when you want to transmit the current voice to the Volca.
+Older projects start with global note lengths and the FM editor visible.
+
+NOTE REPEAT
+The sequencer bridges up to 100 ms of missing host timing during playback.
+It follows a reported Stop immediately and releases the note if timing stays
+unavailable. The MPC must keep processing the plugin during Note Repeat.

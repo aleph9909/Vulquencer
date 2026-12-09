@@ -1,5 +1,6 @@
 #include "mpc_vst2_abi.h"
 #include "sequencer.hpp"
+#include "fm2.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -9,9 +10,9 @@
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
-#include <fcntl.h>
 #include <mutex>
 #include <sound/asequencer.h>
 #include <sys/ioctl.h>
@@ -26,10 +27,22 @@ using namespace std::chrono_literals;
 
 std::mutex captureMutex;
 std::vector<snd_seq_event> captured;
+std::vector<std::vector<uint8_t>> patches;
+std::vector<snd_seq_event> controls;
 std::atomic<int> openCount{0}, closeCount{0}, offFailures{0}, display{-1};
-std::atomic<bool> missingDevice{false};
+std::atomic<bool> missingDevice{false}, blockSecondOff{false};
 thread_local VstTimeInfo hostTime{};
+std::atomic<int> hardwareClient{16}, expectedJack{2};
+std::atomic<bool> hardwareOutA{true};
+std::array<std::atomic<int>, 8> publishedOp6Envelope{};
+std::atomic<int> allOffB{0}, lastOffChannelB{-1}, allOffFailures{0};
+std::atomic<int> stopA{0}, stopB{0}, stopFailures{0};
 const char* testModule = nullptr;
+constexpr int defaultPitch = 466 + fm2::fieldCount;
+constexpr int slotParam = defaultPitch + 5;
+constexpr int statusParam = slotParam + 3;
+constexpr int saveMidi = 642, loadMidi = 643, savePatch = 644, loadPatch = 645, patchSlot = 646;
+constexpr int oldChunkSize = 336 + fm2::fieldCount;
 
 const auto midiBytes = [] {
     const std::lock_guard<std::mutex> guard(captureMutex);
@@ -163,6 +176,11 @@ VstIntPtr host(AEffect* effect, VstInt32 opcode, VstInt32 index, VstIntPtr, void
     if (opcode == audioMasterGetTime) return reinterpret_cast<VstIntPtr>(&hostTime);
     if (opcode == audioMasterAutomate) {
         assert(effect);
+        constexpr int envelope = 465 + 5 * fm2::operatorControls + fm2::Rate1;
+        if (index >= envelope && index < envelope + 8)
+            publishedOp6Envelope[index-envelope].store(std::lround(value * 99));
+        if (index >= 465 && index < 465 + fm2::fieldCount)
+            effect->setParameter(effect, index, value); // Synchronous MPC display echo.
         if (index != 4) return 0;
         const int position = static_cast<int>(std::lround(value * 65.0f));
         display.store(position);
@@ -177,7 +195,7 @@ struct Instance {
     AEffect* effect = VSTPluginMain(host);
     Instance()
     {
-        assert(effect && effect->magic == kEffectMagic && effect->numParams == 469);
+        assert(effect && effect->magic == kEffectMagic && effect->numParams == statusParam + 79);
         call(effOpen);
         call(effOpen);
         call(effSetSampleRate, 0, 0, nullptr, 44100);
@@ -229,18 +247,18 @@ struct Instance {
     }
 };
 
-void expectMessage(size_t i, int type, int pitch, int velocity)
+void expectMessage(size_t i, int type, int pitch, int velocity, int channel = 0, int port = 2)
 {
     const auto midi = midiBytes();
     assert(i < midi.size());
     const auto& note = midi[i];
-    assert(note.type == type && note.data.note.channel == 0 && note.data.note.note == pitch &&
+    assert(note.type == type && note.data.note.channel == channel && note.data.note.note == pitch &&
            note.data.note.velocity == velocity && note.queue == SNDRV_SEQ_QUEUE_DIRECT &&
            note.dest.client == SNDRV_SEQ_ADDRESS_SUBSCRIBERS &&
-           note.dest.port == SNDRV_SEQ_ADDRESS_UNKNOWN && note.source.port == 2);
+           note.dest.port == SNDRV_SEQ_ADDRESS_UNKNOWN && note.source.port == port);
 }
 
-using SavedPattern = std::array<uint8_t, 342>;
+using SavedPattern = std::array<uint8_t, oldChunkSize + 10>;
 
 SavedPattern savePattern(Instance& plugin)
 {
@@ -259,7 +277,7 @@ SavedPattern testPageCopy()
     auto expected = savePattern(plugin);
     expected[5] = 9; // Pages outside the active length are editable and copyable.
     expected[7] = 86;
-    std::fill(expected.begin() + 334, expected.end(), 0);
+    std::fill(expected.begin() + oldChunkSize + 2, expected.end(), 0);
     for (int i = 0; i < 64; ++i) {
         auto* row = expected.data() + 8 + i * 5;
         row[0] = uint8_t((i * 13) % 128 + ((i % 3) ? 128 : 0));
@@ -316,119 +334,251 @@ void testCopyRecall(SavedPattern expected)
     puts("PASS  all page copies, repeat taps, bounds, rests, chance pairs, save/recall, held and copied MIDI notes");
 }
 
-void testDefaultPitch()
+void testLayering()
 {
     Instance plugin;
     plugin.waitUntilReady();
-    plugin.set(460, 70.0f / 127);
-    plugin.expectText(460, "A#3");
-    plugin.expectText(5, "A#3");
-    plugin.expectText(131, "A#3");
-    plugin.set(7, 60.0f / 127);
-    plugin.tap(457);  // Both the follow flag and pinned pitch must copy.
-    plugin.set(460, 72.0f / 127);
-    plugin.expectText(37, "C4");
-    plugin.expectText(39, "C3");
+    size_t start = midiBytes().size();
+    plugin.set(461, 3.0f / 16);
+    plugin.block(0);
+    waitForEvents(start + 2);
+    expectMessage(start, SNDRV_SEQ_EVENT_NOTEON, 60, 100);
+    expectMessage(start + 1, SNDRV_SEQ_EVENT_NOTEON, 60, 100, 2, 3);
+    plugin.set(461, 1.0f / 16); // New channel matches A, on its own port.
+    blockSecondOff.store(true);
+    plugin.block(1);
+    waitForEvents(start + 4);
+    expectMessage(start + 2, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0);
+    expectMessage(start + 3, SNDRV_SEQ_EVENT_NOTEON, 60, 100);
+    blockSecondOff.store(false);
+    waitForEvents(start + 6);
+    expectMessage(start + 4, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0, 2, 3);
+    expectMessage(start + 5, SNDRV_SEQ_EVENT_NOTEON, 60, 100, 0, 3);
+    plugin.call(effStopProcess);
+    waitForEvents(start + 8);
+    expectMessage(start + 6, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0);
+    expectMessage(start + 7, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0, 0, 3);
     auto saved = savePattern(plugin);
-    plugin.set(460, 0);
+    assert(saved[332] == 1 && saved[333] == 1 && saved[334] == 1);
+    plugin.set(460, 1);
+    plugin.set(461, 0);
     assert(plugin.call(effSetChunk, 0, saved.size(), saved.data()));
     assert(savePattern(plugin) == saved);
-    plugin.set(390, 1);  // Select step 2.
-    plugin.tap(461);    // Explicitly return it to the default.
-    plugin.set(460, 127.0f / 127);
-    plugin.expectText(5, "G8");
-    plugin.expectText(7, "G8");
-    plugin.expectText(39, "C3");
-
-    auto older = saved;
-    older[4] = 2;
-    older[8] = (older[8] & 128) | 60;
-    assert(plugin.call(effSetChunk, 0, 332, older.data()));
-    plugin.expectText(460, "C3");
-    plugin.set(460, 61.0f / 127);
-    plugin.expectText(5, "C#3");
-    plugin.expectText(37, "C4");
-
-    plugin.set(135, 1);
-    const auto start = midiBytes().size();
-    plugin.block(0);
-    waitForEvents(start + 1);
-    expectMessage(start, SNDRV_SEQ_EVENT_NOTEON, 73, 100);
-    plugin.set(460, 65.0f / 127);
-    plugin.block(0.20);
-    waitForEvents(start + 2);
-    expectMessage(start + 1, SNDRV_SEQ_EVENT_NOTEOFF, 73, 0);
-    puts("PASS  default pitch, pinned notes, copied defaults, v2 migration and held note-off");
+    puts("PASS  isolated note ports, same channels, independent note-off retry, routing changes and project recall");
 }
 
-void waitForStatus(Instance& plugin, int state)
+template <typename Predicate>
+void waitUntil(Predicate condition)
 {
     const auto deadline = std::chrono::steady_clock::now() + 2s;
-    while (std::lround(plugin.effect->getParameter(plugin.effect, 468) * 6) != state &&
-           std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
-    assert(std::lround(plugin.effect->getParameter(plugin.effect, 468) * 6) == state);
+    while (!condition() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(1ms);
+    assert(condition());
 }
 
-void testPatternFiles()
+std::vector<uint8_t> getPatch(unsigned index)
 {
-    namespace fs = std::filesystem;
-    char tmp[] = "/tmp/vulquencer-test-XXXXXX";
-    const char* created = mkdtemp(tmp);
-    assert(created);
-    const fs::path drive(created);
-    const auto module = drive / "VST2 Plugins" / "Vulquencer" / "VST" / "plugin.so";
-    const auto folder = drive / "Vulquencer Patterns";
-    fs::create_directories(module.parent_path());
-    std::ofstream(module).put(0);
-    const auto moduleString = module.string();
-    testModule = moduleString.c_str();
+    waitUntil([index] {
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        return patches.size() > index;
+    });
+    const std::lock_guard<std::mutex> guard(captureMutex);
+    return patches[index];
+}
+
+void testFmEditor()
+{
+    Instance plugin;
+    plugin.waitUntilReady();
+    constexpr int first = 465;
+    constexpr int algo = first + fm2::voiceFields - 2;
+    constexpr int attack = first + fm2::voiceFields;
+    const auto start = midiBytes().size();
+    plugin.set(461, 2.0f / 16);
+    plugin.block(0);
+    waitForEvents(start + 2);
+    expectMessage(start, SNDRV_SEQ_EVENT_NOTEON, 60, 100);
+    expectMessage(start + 1, SNDRV_SEQ_EVENT_NOTEON, 60, 100, 1, 3);
+
+    plugin.set(462, 2.0f / 15);
+    plugin.set(attack, 83.0f / 127);
+    waitUntil([] {
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        return !controls.empty();
+    });
     {
-        Instance plugin;
-        plugin.tap(467);
-        waitForStatus(plugin, 3);
-        plugin.set(460, 66.0f / 127);
-        plugin.set(5, 80.0f / 127);
-        plugin.set(465, 4.0f / 31);
-        const auto saved = savePattern(plugin);
-        plugin.tap(466);
-        waitForStatus(plugin, 1);
-        assert(fs::file_size(folder / "Pattern-05.vqp") == saved.size());
-        fs::copy_file(folder / "Pattern-05.vqp", drive / "PC-Backup.vqp");
-        plugin.set(460, 64.0f / 127);
-        plugin.tap(466);
-        const auto deadline = std::chrono::steady_clock::now() + 2s;
-        for (;;) {
-            std::ifstream pattern(folder / "Pattern-05.vqp", std::ios::binary);
-            pattern.seekg(332);
-            if (pattern.get() == 64) break;
-            assert(std::chrono::steady_clock::now() < deadline);
-            std::this_thread::sleep_for(1ms);
-        }
-        fs::copy_file(drive / "PC-Backup.vqp", folder / "Pattern-10.vqp");
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        const auto& cc = controls.front();
+        assert(cc.source.port == 2 && cc.data.control.channel == 2 &&
+               cc.data.control.param == 42 && cc.data.control.value == 83);
+        assert(patches.empty());
     }
+
+    // Each native page edits independent fields. The packed voice reverses
+    // operator order, so OP1, OP2 and OP6 occupy different 17-byte regions.
+    const int second = first + fm2::operatorControls;
+    const int sixth = first + 5 * fm2::operatorControls;
+    plugin.set(first, 57.0f / 99);
+    plugin.set(second, 62.0f / 99);
+    plugin.set(sixth, 79.0f / 99);
+    plugin.set(second + fm2::Enabled, 0);
+    plugin.set(algo, 24.0f / 31);
+    plugin.expectText(first, "57");
+    plugin.expectText(second, "62");
+    plugin.expectText(sixth, "79");
+    plugin.set(463, 1);
+    const auto initial = getPatch(0);
+    fm2::Voice voice{};
+    assert(fm2::decode(initial.data(), initial.size(), 3, voice));
+    assert(voice[99] == 57 && voice[82] == 62 && voice[14] == 79);
+    assert(voice[110] == 24 && voice[137] == 0 && voice[138] == 1 && voice[128] == 83);
+
+    for (int v = 0; v <= 81; ++v) plugin.set(second, v / 99.0f);
+    plugin.set(second + fm2::Coarse, 12.0f / 31);
+    const auto updated = getPatch(1);
+    fm2::Voice edited{};
+    assert(fm2::decode(updated.data(), updated.size(), 3, edited));
+    voice[82] = 81;
+    voice[83] = 24;
+    assert(edited == voice);
+    waitUntil([&] { return plugin.effect->getParameter(plugin.effect, 464) == float(fm2::VoiceSent) / fm2::NoJack; });
+    plugin.expectText(464, "Sent");
+    plugin.call(effStopProcess);
+    waitForEvents(start + 4);
+    expectMessage(start + 2, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0);
+    expectMessage(start + 3, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0, 1, 3);
+    auto saved = savePattern(plugin);
+    plugin.set(463, 0);
+    plugin.set(second, 0);
+    assert(plugin.call(effSetChunk, 0, saved.size(), saved.data()));
+    assert(savePattern(plugin) == saved);
+    assert(plugin.effect->getParameter(plugin.effect, 463) == 0);
+    std::this_thread::sleep_for(150ms);
     {
-        Instance reopened;
-        reopened.set(465, 9.0f / 31);
-        reopened.tap(467);
-        waitForStatus(reopened, 2);
-        reopened.expectText(465, "10");
-        reopened.expectText(460, "F#3");
-        reopened.expectText(5, "G#4");
-        auto recalled = savePattern(reopened);
-        std::ofstream(folder / "Pattern-10.vqp", std::ios::binary | std::ios::trunc) << "broken";
-        reopened.tap(467);
-        waitForStatus(reopened, 5);
-        assert(savePattern(reopened) == recalled);
-        assert(std::distance(fs::directory_iterator(folder), fs::directory_iterator{}) == 2);
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        assert(patches.size() == 2 && controls.size() >= 3);
     }
-    testModule = nullptr;
-    fs::remove_all(drive);
-    puts("PASS  slot save, replacement, portable backup, recall after reopen, and invalid file protection");
+
+    hardwareOutA.store(false);
+    plugin.set(463, 1);
+    waitUntil([&] { return plugin.effect->getParameter(plugin.effect, 464) == 1; });
+    plugin.expectText(464, "No jack");
+    {
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        assert(patches.size() == 2); // Port B and the host relay are both still present.
+    }
+    hardwareClient.store(23);
+    hardwareOutA.store(true);
+    plugin.set(463, 0);
+    plugin.set(463, 1);
+    const auto movedJack = getPatch(2);
+    assert(movedJack == updated);
+    constexpr int jack = first + fm2::fieldCount;
+    plugin.set(jack, 1);
+    plugin.expectText(jack, "MPC B");
+    assert(plugin.effect->getParameter(plugin.effect, 463) == 0);
+    hardwareOutA.store(false);
+    expectedJack.store(3);
+    plugin.set(463, 1);
+    assert(getPatch(3) == updated);
+    plugin.set(first + fm2::Coarse, 2.0f / 31);
+    const auto editedOnB = getPatch(4);
+    voice[100] = 4;
+    assert(fm2::decode(editedOnB.data(), editedOnB.size(), 3, edited) && edited == voice);
+    auto savedB = savePattern(plugin);
+    assert(savedB[335] == 1);
+    plugin.set(jack, 0);
+    assert(plugin.call(effSetChunk, 0, savedB.size(), savedB.data()));
+    plugin.expectText(jack, "MPC B");
+    assert(plugin.effect->getParameter(plugin.effect, 463) == 0);
+
+    // Earlier Vulquencer projects remember the MIDI routing, but had no local voice.
+    std::array<uint8_t, 336> legacy{};
+    std::copy_n(saved.begin(), legacy.size(), legacy.begin());
+    legacy[4] = 3;
+    assert(plugin.call(effSetChunk, 0, legacy.size(), legacy.data()));
+    plugin.expectText(462, "3");
+    plugin.expectText(jack, "MPC A");
+    plugin.expectText(first, "85");
+    plugin.expectText(second, "0");
+    puts("PASS  immediate Volca-only CC, six independent operators, direct A/B SysEx, safe jack switching, missing-jack isolation and project recall");
+}
+
+void testStepGateAndEditorSwitch()
+{
+    constexpr int editorToggle = statusParam + 9;
+    constexpr int gate = editorToggle + 1;
+    Instance editor;
+    editor.waitUntilReady();
+    editor.expectText(gate, "Global");
+    editor.set(gate, 0.15f);
+    editor.set(gate + 1, 1);
+    editor.set(8, 1); // Enable step 2.
+    editor.set(editorToggle, 0);
+    editor.set(463, 1);
+    editor.expectText(editorToggle, "Off");
+    assert(editor.effect->getParameter(editor.effect, 463) == 0);
+    editor.tap(457);
+    editor.expectText(gate + 16, "15%");
+    editor.expectText(gate + 17, "100%");
+    const auto count = midiBytes().size();
+    editor.block(0);
+    waitForEvents(count + 1);
+    for (int i = 1; i <= 8; ++i) editor.block(i * 0.0058);
+    waitForEvents(count + 2);
+    expectMessage(count + 1, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0);
+    editor.block(0.25);
+    waitForEvents(count + 3);
+    for (int i = 1; i <= 5; ++i) editor.block(0.25 + i * 0.0058);
+    assert(midiBytes().size() == count + 3);
+    editor.block(0.28, false);
+    waitForEvents(count + 4);
+    expectMessage(count + 3, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0);
+    void* ptr = nullptr;
+    const auto size = editor.call(effGetChunk, 0, 0, &ptr);
+    const auto* data = static_cast<uint8_t*>(ptr);
+    assert(size > 440 && data[4] == 7);
+    const std::vector<uint8_t> saved(data, data + size);
+    editor.set(gate, 0);
+    editor.set(editorToggle, 1);
+    assert(editor.call(effSetChunk, 0, saved.size(), const_cast<uint8_t*>(saved.data())));
+    editor.expectText(editorToggle, "Off");
+    editor.expectText(gate, "15%");
+    editor.expectText(gate + 17, "100%");
+    puts("PASS  per-note gate, page copy, project recall and FM-disabled sequencing");
+}
+
+void testHostTimingGap()
+{
+    missingDevice.store(false);
+    Instance plugin;
+    plugin.waitUntilReady();
+    auto start = midiBytes().size();
+    plugin.set(1, 1); // 64 steps
+    plugin.set(7, 63.0f / 127);
+    plugin.set(8, 1);
+    plugin.set(3, 1); // A full step keeps the note held during the timing gap.
+    plugin.block(0.22);
+    for (int i = 0; i < 10; ++i) plugin.block(0, true, false);
+    waitForEvents(start + 1);
+    expectMessage(start, SNDRV_SEQ_EVENT_NOTEON, 63, 100);
+    plugin.block(0.29);
+    plugin.block(0.29, false);
+    waitForEvents(start + 2);
+    expectMessage(start + 1, SNDRV_SEQ_EVENT_NOTEOFF, 63, 0);
+
+    start = midiBytes().size();
+    plugin.block(0);
+    waitForEvents(start + 1);
+    for (int i = 0; i < 40; ++i) plugin.block(0, true, false);
+    waitForEvents(start + 2);
+    expectMessage(start + 1, SNDRV_SEQ_EVENT_NOTEOFF, 60, 0);
+    puts("PASS  host timing gaps bridge one step, valid Stop and prolonged loss release the held note");
 }
 
 void testPlugin()
 {
-    std::array<uint8_t, 342> saved{};
+    SavedPattern saved{};
     {
         Instance plugin;
         plugin.waitUntilReady();
@@ -538,19 +688,478 @@ void testPlugin()
     puts("PASS  103 lifecycle cycles, repeat open, MIDI wire packets, off retries, suspend/close/idle flush");
     puts("PASS  note names, parameter guards, live playhead, chunk save/reopen and malformed state");
 }
+
+void testDefaultPitch()
+{
+    SavedPattern saved;
+    {
+        Instance plugin;
+        plugin.waitUntilReady();
+        plugin.expectText(defaultPitch, "C3");
+        plugin.set(7, 72.0f / 127);
+        plugin.set(defaultPitch, 61.0f / 127);
+        plugin.expectText(5, "C#3");
+        plugin.expectText(7, "C4");
+        plugin.tap(457);
+        plugin.set(defaultPitch, 62.0f / 127);
+        plugin.expectText(37, "D3");
+        plugin.expectText(39, "C4");
+        plugin.set(390, 1);
+        plugin.tap(defaultPitch + 1);
+        plugin.expectText(7, "D3");
+        plugin.expectText(39, "C4");
+        saved = savePattern(plugin);
+        auto corrupt = saved;
+        corrupt[8] ^= 1;
+        assert(!plugin.call(effSetChunk, 0, corrupt.size(), corrupt.data()));
+
+        plugin.set(135, 1);
+        const auto start = midiBytes().size();
+        plugin.block(0);
+        waitForEvents(start + 1);
+        expectMessage(start, SNDRV_SEQ_EVENT_NOTEON, 74, 100);
+        plugin.set(defaultPitch, 65.0f / 127);
+        plugin.block(0.20);
+        waitForEvents(start + 2);
+        expectMessage(start + 1, SNDRV_SEQ_EVENT_NOTEOFF, 74, 0);
+    }
+
+    Instance reopened;
+    assert(reopened.call(effSetChunk, 0, saved.size(), saved.data()));
+    assert(savePattern(reopened) == saved);
+    std::array<uint8_t, oldChunkSize> v4{};
+    std::copy_n(saved.begin(), v4.size(), v4.begin());
+    v4[4] = 4;
+    v4[8] = 128 | 60;
+    v4[335] = 1;
+    v4[336 + fm2::Coarse] = 3;
+    assert(reopened.call(effSetChunk, 0, v4.size(), v4.data()));
+    reopened.expectText(defaultPitch, "C3");
+    reopened.expectText(defaultPitch - 1, "MPC B");
+    reopened.expectText(465 + fm2::Coarse, "3");
+    reopened.set(defaultPitch, 61.0f / 127);
+    reopened.expectText(5, "C#3");
+    reopened.expectText(7, "D3");
+    puts("PASS  default pitch, copied followers and explicit pitches, project migration, and held note-off");
 }
 
-extern "C" int __real_dladdr(const void*, Dl_info*);
-extern "C" int __wrap_dladdr(const void* address, Dl_info* info)
+void waitForStatus(Instance& plugin, const char* expected)
 {
-    if (!testModule) return __real_dladdr(address, info);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    char text[8]{};
+    do {
+        plugin.call(effGetParamDisplay, statusParam, 0, text);
+        if (!std::strcmp(text, expected)) return;
+        std::this_thread::sleep_for(1ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    assert(false);
+}
+
+void testEnvelopeAndStop()
+{
+    Instance plugin;
+    plugin.waitUntilReady();
+    plugin.set(defaultPitch - 1, 1);
+    const auto stops = stopB.load(), releases = allOffB.load();
+    plugin.set(462, 5.0f / 15);
+    allOffFailures.store(1);
+    stopFailures.store(2);
+    const auto notes = midiBytes().size();
+    plugin.block(0);
+    waitForEvents(notes + 1);
+    plugin.set(462, 0); // Stopping uses the physical receive channel captured during playback.
+    plugin.block(0.01, false);
+    waitForEvents(notes + 2);
+    waitUntil([&] { return stopB.load() == stops + 1; });
+    plugin.block(0.02, false);
+    size_t nextPatch;
+    {
+        const std::lock_guard<std::mutex> lock(captureMutex);
+        nextPatch = patches.size();
+    }
+    expectedJack.store(3);
+    plugin.set(463, 1);
+    const auto initial = getPatch(nextPatch);
+    fm2::Voice expectedVoice{}, resetVoice{};
+    assert(fm2::decode(initial.data(), initial.size(), 1, expectedVoice));
+    plugin.tap(statusParam + 1);
+    const auto reset = getPatch(nextPatch + 1);
+    assert(fm2::decode(reset.data(), reset.size(), 1, resetVoice));
+    std::fill_n(expectedVoice.begin() + 85, 8, 0);
+    assert(resetVoice == expectedVoice);
+    plugin.set(463, 0);
+    for (int op = 0; op < 6; ++op) {
+        const auto before = savePattern(plugin);
+        plugin.tap(statusParam + 1 + op);
+        auto expected = before;
+        std::fill_n(expected.begin() + 336 + op * fm2::operatorControls + fm2::Rate1, 8, 0);
+        assert(savePattern(plugin) == expected);
+    }
+    assert(stopB.load() == stops + 1 && allOffB.load() == releases + 1 && lastOffChannelB.load() == 5);
+    fm2::Editor editor;
+    editor.arm(true);
+    std::vector<unsigned> times;
+    unsigned lastRate = 0;
+    for (unsigned ms = 0; ms <= 430; ++ms) {
+        if (ms < 300) editor.set(fm2::Rate1, ms % 100);
+        editor.service(1, ms, true, [&](const uint8_t* data, unsigned len) {
+            fm2::Voice voice{};
+            assert(fm2::decode(data, len, 1, voice));
+            lastRate = voice[85];
+            times.push_back(ms);
+            return fm2::VoiceSent;
+        }, [](unsigned, unsigned, unsigned) { return true; });
+    }
+    assert(times.size() == 1 && times.front() == 374 && lastRate == 99);
+    puts("PASS  once-only physical B stop, all six isolated envelope resets, one final voice send after continuous edits");
+}
+
+void testFullSoundSync()
+{
+    Instance plugin;
+    plugin.waitUntilReady();
+    auto state = savePattern(plugin);
+    state[334] = 5; // FM channel, independent of the note channels
+    state[335] = 1; // physical jack B
+    for (int i = 0; i < fm2::fieldCount; ++i) {
+        const int max = i < fm2::voiceFields ? fm2::field(i).max : 127;
+        state[336 + i] = (17 * i + 13) % (max + 1);
+    }
+    size_t firstPatch, firstCC;
+    {
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        firstPatch = patches.size();
+        firstCC = controls.size();
+    }
+    assert(plugin.call(effSetChunk, 0, state.size(), state.data()));
+    plugin.set(463, 1);
+    const auto packet = getPatch(firstPatch);
+    fm2::Voice voice{};
+    assert(fm2::decode(packet.data(), packet.size(), 5, voice));
+    for (int op = 0; op < 6; ++op) {
+        const auto* packed = voice.data() + (5 - op) * 17;
+        const auto* v = state.data() + 336 + op * 14;
+        assert(packed[14] == v[0] && (packed[15] >> 1) == v[1] && packed[16] == v[2]);
+        assert((packed[12] >> 3) == v[3] && std::equal(v + 4, v + 12, packed));
+        assert((packed[15] & 1) == v[12] && voice[138-op] == v[13]);
+    }
+    const auto* macros = state.data() + 336 + fm2::voiceFields;
+    assert(voice[110] == macros[-2] && voice[111] == macros[-1]);
+    assert(std::equal(macros, macros + 4, voice.data() + 128));
+    assert(voice[112] == macros[4]*100/128 && voice[114] == macros[5]*100/128);
+    waitUntil([&] {
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        return controls.size() >= firstCC + 3;
+    });
+    {
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        const unsigned numbers[] = {93, 91, 48};
+        const int values[] = {macros[6], macros[7], macros[-2] * 4};
+        for (int i = 0; i < 3; ++i) {
+            const auto& cc = controls[firstCC + i];
+            assert(cc.dest.port == 3 && cc.data.control.channel == 4);
+            assert(cc.data.control.param == numbers[i] && cc.data.control.value == values[i]);
+        }
+    }
+    // Automated and numeric changes share the same host parameter.
+    for (int i = 0; i < 8; ++i) plugin.set(465 + 5*14 + 4 + i, (93-i) / 99.0f);
+    const auto changed = getPatch(firstPatch + 1);
+    assert(fm2::decode(changed.data(), changed.size(), 5, voice));
+    for (int i = 0; i < 8; ++i) assert(voice[i] == 93-i);
+
+    waitUntil([&] {
+        for (int i = 0; i < 8; ++i) if (publishedOp6Envelope[i].load() != 93-i) return false;
+        return true;
+    });
+
+    fm2::Editor editor;
+    editor.arm(true);
+    editor.set(fm2::voiceFields, 0);
+    unsigned tries = 0, ccTries = 0;
+    for (unsigned ms = 0; ms < 900; ++ms)
+        editor.service(1, ms, true, [&](const uint8_t*, unsigned) {
+            return ++tries == 1 ? fm2::SendFailed : fm2::VoiceSent;
+        }, [&](unsigned, unsigned cc, unsigned raw) {
+            if (cc != 42) return true;
+            assert(raw == 1);
+            return ++ccTries > 1;
+        });
+    assert(tries == 2 && ccTries == 2);
+    // Alternate the main carrier decay and OP1 just as the hardware is
+    // receiving a voice. The newest knob setting must be the last message.
+    fm2::Editor alternating;
+    alternating.arm(true);
+    unsigned dumps = 0;
+    std::vector<unsigned> decayUpdates;
+    for (unsigned ms = 0; ms <= 480; ++ms) {
+        if (ms == 160 || ms == 300) alternating.set(fm2::voiceFields + 3, ms == 160 ? 92 : 48);
+        if (ms == 190 || ms == 320) alternating.set(fm2::Rate2, ms == 190 ? 56 : 57);
+        alternating.service(3, ms, true, [&](const uint8_t* data, unsigned len) {
+            fm2::Voice v{};
+            assert(fm2::decode(data, len, 3, v));
+            assert(v[131] == (dumps == 0 ? 64 : dumps == 1 ? 92 : 48));
+            assert(v[86] == 55 + dumps);
+            ++dumps;
+            return fm2::VoiceSent;
+        }, [&](unsigned channel, unsigned cc, unsigned raw) {
+            assert(channel == 3);
+            if (ms > 140) assert(cc == 45); // Operator edits must not select Reverb.
+            if (cc == 45) {
+                assert(ms != 300); // Still receiving the second dump.
+                decayUpdates.push_back(raw);
+            }
+            return true;
+        });
+    }
+    assert(dumps == 3 && (decayUpdates == std::vector<unsigned>{92, 48}));
+    fm2::Editor algorithms;
+    for (unsigned i = 0; i < 32; ++i) {
+        assert(algorithms.set(fm2::algorithmField, i));
+        unsigned sent = 0;
+        algorithms.service(5, i, true, [](const uint8_t*, unsigned) {
+            assert(false); return fm2::SendFailed;
+        }, [&](unsigned channel, unsigned cc, unsigned raw) {
+            assert(channel == 5 && cc == 48 && raw == i * 4);
+            ++sent;
+            return true;
+        });
+        assert(sent == 1);
+    }
+    puts("PASS  standalone algorithm 1-32, single CC edits and no Reverb replay on operator changes");
+    puts("PASS  all 94 sound fields restored on MIDI B, shared envelope edits, effect recall and send retries");
+}
+
+void testPatternFiles()
+{
+    namespace fs = std::filesystem;
+    char path[] = "/tmp/vulquencer-test-XXXXXX";
+    assert(mkdtemp(path));
+    const fs::path drive(path);
+    const auto module = drive / "VST2 Plugins" / "Vulquencer" / "VST" / "step-32.so";
+    const auto folder = drive / "Vulquencer Patterns";
+    fs::create_directories(module.parent_path());
+    std::ofstream(module).put(0);
+    const auto moduleName = module.string();
+    testModule = moduleName.c_str();
+    const auto fmFolder = drive / "FMQuencer Patterns";
+    const auto legacyFile = fmFolder / "Pattern-05.fqp";
+    const auto patternFile = folder / "MIDI-03.fqs", patchFile = folder / "Patch-11.fqv";
+    constexpr int coarse = 465 + fm2::Coarse, gate = 578, editorToggle = 577;
+    fs::create_directories(folder);
+    fs::create_directories(fmFolder);
+    {
+        Instance plugin;
+        plugin.set(5, 80.0f / 127);
+        plugin.set(coarse, 4.0f / 31);
+        const auto old = savePattern(plugin);
+        std::ofstream file(legacyFile, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(old.data()), old.size());
+    }
+    {
+        Instance plugin;
+        auto state = savePattern(plugin);
+        std::array<uint8_t, 342> legacy{};
+        std::copy_n(state.begin(), 332, legacy.begin());
+        legacy[4] = 3;
+        legacy[332] = 60;
+        legacy[333] = 6;
+        std::fill(legacy.begin()+334, legacy.end(), 255);
+        legacy[8] = 128 | 71;
+        legacy[334] &= ~1;
+        assert(plugin.call(effSetChunk, 0, legacy.size(), legacy.data()));
+        plugin.expectText(5, "B3");
+        plugin.expectText(7, "C3");
+        plugin.expectText(slotParam, "06");
+        plugin.expectText(editorToggle, "Off");
+        {
+            std::ofstream old(folder / "Pattern-06.vqp", std::ios::binary);
+            old.write(reinterpret_cast<const char*>(legacy.data()), legacy.size());
+        }
+        plugin.set(5, 76.0f / 127);
+        plugin.tap(loadMidi);
+        waitForStatus(plugin, "Loaded");
+        plugin.expectText(5, "B3");
+        puts("PASS  Vulquencer 1.x project state and portable pattern migration");
+    }
+    {
+        Instance plugin;
+        plugin.waitUntilReady();
+        plugin.set(defaultPitch - 1, 1);
+        plugin.set(462, 7.0f / 15);
+        expectedJack.store(3);
+        size_t cursor;
+        {
+            const std::lock_guard<std::mutex> guard(captureMutex);
+            cursor = patches.size();
+        }
+        plugin.set(463, 1);
+        getPatch(cursor++);
+        plugin.set(slotParam, 4.0f / 31);
+        plugin.tap(loadMidi);
+        waitForStatus(plugin, "Loaded");
+        plugin.expectText(5, "G#4");
+        plugin.expectText(coarse, "1");
+        plugin.expectText(patchSlot, "01");
+        plugin.set(5, 71.0f / 127);
+        plugin.set(patchSlot, 4.0f / 31);
+        plugin.tap(loadPatch);
+        auto packet = getPatch(cursor++);
+        fm2::Voice voice{};
+        assert(fm2::decode(packet.data(), packet.size(), 8, voice) && voice[100] == 8);
+        plugin.expectText(5, "B3");
+        assert(plugin.effect->getParameter(plugin.effect, 463) == 1);
+
+        plugin.set(slotParam, 2.0f / 31);
+        plugin.tap(loadMidi);
+        waitForStatus(plugin, "Empty");
+        plugin.set(gate, 0.42f);
+        plugin.tap(saveMidi);
+        waitForStatus(plugin, "Saved");
+        assert(fs::exists(patternFile));
+        plugin.set(patchSlot, 10.0f / 31);
+        plugin.set(coarse, 11.0f / 31);
+        getPatch(cursor++);
+        plugin.tap(savePatch);
+        waitForStatus(plugin, "Saved");
+        assert(fs::exists(patchFile));
+
+        plugin.set(coarse, 7.0f / 31);
+        getPatch(cursor++);
+        plugin.set(5, 76.0f / 127);
+        plugin.set(gate, 0);
+        plugin.tap(loadMidi);
+        waitForStatus(plugin, "Loaded");
+        plugin.expectText(5, "B3");
+        plugin.expectText(gate, "42%");
+        plugin.expectText(coarse, "7");
+        plugin.tap(loadPatch);
+        packet = getPatch(cursor++);
+        assert(fm2::decode(packet.data(), packet.size(), 8, voice) && voice[100] == 22);
+        plugin.expectText(5, "B3");
+        plugin.expectText(slotParam, "03");
+        plugin.expectText(patchSlot, "11");
+        plugin.expectText(defaultPitch - 1, "MPC B");
+        assert(plugin.effect->getParameter(plugin.effect, 463) == 1);
+
+        void* ptr = nullptr;
+        const auto size = plugin.call(effGetChunk, 0, 0, &ptr);
+        const auto* data = static_cast<const uint8_t*>(ptr);
+        assert(data[4] == 8);
+        std::vector<uint8_t> project(data, data + size);
+        plugin.set(patchSlot, 0);
+        assert(plugin.call(effSetChunk, 0, project.size(), project.data()));
+        plugin.expectText(slotParam, "03");
+        plugin.expectText(patchSlot, "11");
+        assert(plugin.effect->getParameter(plugin.effect, 463) == 0);
+
+        plugin.set(editorToggle, 0);
+        plugin.set(patchSlot, 15.0f / 31);
+        plugin.tap(savePatch);
+        plugin.tap(loadPatch);
+        plugin.set(5, 76.0f / 127);
+        plugin.tap(loadMidi);
+        waitForStatus(plugin, "Loaded");
+        assert(!fs::exists(folder / "Patch-16.fqv"));
+        plugin.expectText(5, "B3");
+        plugin.expectText(coarse, "11");
+
+        fs::copy_file(patternFile, folder / "MIDI-05.fqs");
+        plugin.set(slotParam, 4.0f / 31);
+        plugin.tap(loadMidi);
+        waitForStatus(plugin, "Loaded"); // New split file takes precedence over legacy data.
+        plugin.expectText(5, "B3");
+        std::ofstream(folder / "MIDI-05.fqs", std::ios::binary | std::ios::trunc) << "broken";
+        plugin.tap(loadMidi);
+        waitForStatus(plugin, "Invalid");
+        plugin.expectText(5, "B3");
+        assert(fs::exists(legacyFile));
+    }
+    {
+        constexpr int selectVoice = statusParam + 7, importVoice = selectVoice + 1;
+        Instance editor;
+        editor.waitUntilReady();
+        editor.set(defaultPitch - 1, 1); // physical B
+        editor.set(defaultPitch, 65.0f / 127);
+        auto before = savePattern(editor);
+        editor.tap(importVoice);
+        waitForStatus(editor, "NoBank");
+        assert(savePattern(editor) == before);
+        const auto bankPath = folder / "FM-1_industrial.syx";
+        std::ofstream(bankPath) << "invalid";
+        editor.tap(importVoice);
+        waitForStatus(editor, "Invalid");
+        assert(savePattern(editor) == before);
+        if (const char* input = std::getenv("VULQUENCER_TEST_BANK")) {
+            fs::copy_file(input, bankPath, fs::copy_options::overwrite_existing);
+            std::ifstream stream(bankPath, std::ios::binary);
+            std::vector<uint8_t> bank(std::istreambuf_iterator<char>(stream), {});
+            assert(bank.size() == 4104);
+            size_t cursor;
+            {
+                const std::lock_guard<std::mutex> guard(captureMutex);
+                cursor = patches.size();
+            }
+            expectedJack.store(3);
+            for (int i = 0; i < 32; ++i) {
+                editor.set(selectVoice, i / 63.0f);
+                editor.tap(importVoice);
+                if (!i) {
+                    waitForStatus(editor, "VoiceOK");
+                    assert(editor.effect->getParameter(editor.effect, 463) == 0);
+                    editor.set(463, 1);
+                }
+                const auto dump = getPatch(cursor++);
+                fm2::Voice voice{};
+                assert(fm2::decode(dump.data(), dump.size(), 1, voice));
+                assert(std::equal(bank.begin() + 6 + i*128, bank.begin() + 6 + (i+1)*128, voice.begin()));
+                assert(std::all_of(voice.begin()+133, voice.begin()+139, [](uint8_t v){ return v == 1; }));
+            }
+            // The last user-bank entry uses all six request bits.
+            fs::copy_file(bankPath, folder / "User.syx");
+            editor.set(selectVoice, 1);
+            editor.tap(importVoice);
+            auto userDump = getPatch(cursor++);
+            fm2::Voice userVoice{};
+            assert(fm2::decode(userDump.data(), userDump.size(), 1, userVoice));
+            assert(std::equal(bank.begin()+6+31*128, bank.begin()+6+32*128, userVoice.begin()));
+            fs::remove(folder / "User.syx");
+            editor.expectText(defaultPitch, "F3");
+            editor.expectText(defaultPitch - 1, "MPC B");
+            editor.set(465, 37.0f / 99);
+            const auto edited = getPatch(cursor++);
+            editor.tap(savePatch);
+            waitForStatus(editor, "Saved");
+            void* ptr{};
+            const auto bytes = editor.call(effGetChunk, 0, 0, &ptr);
+            assert(bytes == int(before.size() + 129));
+            auto data = static_cast<uint8_t*>(ptr);
+            assert(data[4] == 6 && std::equal(data + 5, data + 336, before.begin() + 5));
+            const std::vector<uint8_t> saved(data, data + bytes);
+            fs::remove(bankPath);
+            assert(editor.call(effSetChunk, 0, before.size(), before.data()));
+            editor.tap(loadPatch);
+            waitForStatus(editor, "Loaded");
+            editor.set(463, 1);
+            assert(getPatch(cursor++) == edited);
+            assert(editor.call(effSetChunk, 0, saved.size(), const_cast<uint8_t*>(saved.data())));
+            editor.set(463, 1);
+            assert(getPatch(cursor++) == edited);
+            puts("PASS  32 exact industrial DX7 voices on B, non-destructive browsing, standalone slot and project recall");
+        }
+    }
+    testModule = nullptr;
+    fs::remove_all(drive);
+    puts("PASS  independent pattern and patch slots, live voice send, editor-off guard, and read-only legacy fallback");
+}
+}
+
+extern "C" int __wrap_dladdr(const void*, Dl_info* info)
+{
+    if (!testModule) return 0;
     *info = {};
     info->dli_fname = testModule;
     return 1;
 }
-
-extern "C" ssize_t __real_write(int, const void*, size_t);
-extern "C" int __real_close(int);
 
 extern "C" int __wrap_open(const char* path, int flags, ...)
 {
@@ -571,11 +1180,45 @@ extern "C" int __wrap_ioctl(int fd, unsigned long request, ...)
     } else if (request == SNDRV_SEQ_IOCTL_SET_CLIENT_INFO) {
         const auto* info = va_arg(args, snd_seq_client_info*);
         assert(info->client == 129 && std::strcmp(info->name, "Step 32") == 0);
+    } else if (request == SNDRV_SEQ_IOCTL_QUERY_NEXT_CLIENT) {
+        auto* info = va_arg(args, snd_seq_client_info*);
+        const int physical = hardwareClient.load();
+        if (info->client < physical) {
+            info->client = physical;
+            info->type = KERNEL_CLIENT;
+        } else if (info->client < 140) {
+            info->client = 140; // MPC host's virtual relay.
+            info->type = USER_CLIENT;
+        } else {
+            va_end(args);
+            errno = ENOENT;
+            return -1;
+        }
+    } else if (request == SNDRV_SEQ_IOCTL_QUERY_NEXT_PORT) {
+        auto* port = va_arg(args, snd_seq_port_info*);
+        port->capability = SNDRV_SEQ_PORT_CAP_WRITE;
+        if (port->addr.port == 255) {
+            port->addr.port = 0;
+            std::snprintf(port->name, sizeof(port->name), "%s", "MPC Private");
+        } else if (port->addr.port < 2 && (port->addr.client == 140 || hardwareOutA.load())) {
+            port->addr.port = 2;
+            std::snprintf(port->name, sizeof(port->name), "%s", "MPC MIDI Port A  ");
+        } else if (port->addr.port < 3) {
+            port->addr.port = 3;
+            std::snprintf(port->name, sizeof(port->name), "%s", "MPC MIDI Port B");
+        } else {
+            va_end(args);
+            errno = ENOENT;
+            return -1;
+        }
     } else if (request == SNDRV_SEQ_IOCTL_CREATE_PORT) {
         auto* port = va_arg(args, snd_seq_port_info*);
         assert(port->capability == (SNDRV_SEQ_PORT_CAP_READ | SNDRV_SEQ_PORT_CAP_SUBS_READ));
-        assert(std::strcmp(port->name, "Step 32 MIDI Out") == 0);
-        port->addr.port = 2;
+        if (!std::strcmp(port->name, "Step 32 MIDI Out")) port->addr.port = 2;
+        else {
+            assert(std::strcmp(port->name, "Step 32 Note B") == 0);
+            port->addr.port = 3;
+        }
     } else assert(false);
     va_end(args);
     return 0;
@@ -583,9 +1226,50 @@ extern "C" int __wrap_ioctl(int fd, unsigned long request, ...)
 
 extern "C" ssize_t __wrap_write(int fd, const void* data, size_t size)
 {
+    extern ssize_t __real_write(int, const void*, size_t);
     if (fd != 400) return __real_write(fd, data, size);
+    assert(fd == 400 && size >= sizeof(snd_seq_event));
+    snd_seq_event note;
+    std::memcpy(&note, data, sizeof(note));
+    if (note.type == SNDRV_SEQ_EVENT_STOP) {
+        assert(note.source.port == 2 && note.queue == SNDRV_SEQ_QUEUE_DIRECT &&
+               note.dest.client == hardwareClient.load() && (note.dest.port == 2 || note.dest.port == 3));
+        if (stopFailures.load() > 0) { --stopFailures; errno = EAGAIN; return -1; }
+        ++(note.dest.port == 2 ? stopA : stopB);
+        return size;
+    }
+    if (note.type == SNDRV_SEQ_EVENT_SYSEX) {
+        assert(note.source.port == 2 && (note.flags & SNDRV_SEQ_EVENT_LENGTH_VARIABLE) &&
+               note.queue == SNDRV_SEQ_QUEUE_DIRECT && note.dest.client == hardwareClient.load() &&
+               note.dest.port == expectedJack.load() && size == sizeof(note) + note.data.ext.len);
+        const auto* bytes = static_cast<const uint8_t*>(data) + sizeof(note);
+        assert(note.data.ext.len == 168 && bytes[6] == 0x42);
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        patches.emplace_back(bytes, bytes + note.data.ext.len);
+        return static_cast<ssize_t>(size);
+    }
     assert(size == sizeof(snd_seq_event));
-    const auto& note = *static_cast<const snd_seq_event*>(data);
+    if (note.type == SNDRV_SEQ_EVENT_CONTROLLER && note.data.control.param == 123) {
+        assert(note.dest.client == hardwareClient.load() && note.source.port == 2 &&
+               note.queue == SNDRV_SEQ_QUEUE_DIRECT && note.data.control.value == 0);
+        assert(note.dest.port == 2 || note.dest.port == 3);
+        if (allOffFailures.load() > 0) { --allOffFailures; errno = EAGAIN; return -1; }
+        if (note.dest.port == 3) { lastOffChannelB.store(note.data.control.channel); ++allOffB; }
+        return size;
+    }
+    if (note.type == SNDRV_SEQ_EVENT_CONTROLLER) {
+        assert(size == sizeof(note) && note.source.port == 2 &&
+               note.dest.client == hardwareClient.load() && note.dest.port == expectedJack.load());
+        const std::lock_guard<std::mutex> guard(captureMutex);
+        controls.push_back(note);
+        return static_cast<ssize_t>(size);
+    }
+    assert(note.type == SNDRV_SEQ_EVENT_NOTEON || note.type == SNDRV_SEQ_EVENT_NOTEOFF);
+    assert(note.source.port == 2 || note.source.port == 3);
+    if (note.type == SNDRV_SEQ_EVENT_NOTEOFF && note.source.port == 3 && blockSecondOff.load()) {
+        errno = EAGAIN;
+        return -1;
+    }
     if (note.type == SNDRV_SEQ_EVENT_NOTEOFF && offFailures.load() > 0) {
         --offFailures;
         errno = EAGAIN;
@@ -598,7 +1282,9 @@ extern "C" ssize_t __wrap_write(int fd, const void* data, size_t size)
 
 extern "C" int __wrap_close(int fd)
 {
+    extern int __real_close(int);
     if (fd != 400) return __real_close(fd);
+    assert(fd == 400);
     ++closeCount;
     return 0;
 }
@@ -643,7 +1329,13 @@ int main()
     testCore();
     testTransport();
     testPlugin();
+    testHostTimingGap();
+    testStepGateAndEditorSwitch();
     testCopyRecall(testPageCopy());
+    testLayering();
+    testFmEditor();
     testDefaultPitch();
     testPatternFiles();
+    testEnvelopeAndStop();
+    testFullSoundSync();
 }
