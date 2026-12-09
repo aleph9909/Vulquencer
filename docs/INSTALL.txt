@@ -1,18 +1,19 @@
-VULQUENCER 2.0.0
+VULQUENCER 2.1.0
 Original MPC Live • Standalone • MPC OS 3.10.1+
 
 INSTALL
 With the MPC off, replace the John Quintero - VST - Vulquencer folder in
 VST2 Plugins with the folder from the ZIP. Keep the previous folder outside
-VST2 Plugins for rollback. Vulquencer 2.0.0 includes the FM editor from
-FMQuencer 1.7.2 and retains Vulquencer’s Jq32 plugin ID and Step 32 MIDI Out.
+VST2 Plugins for rollback. On the MPC, enable Enhancements and External
+Plugin Support under Preferences > Enhancements (Beta).
+Vulquencer retains the Jq32 plugin ID and Step 32 MIDI Out.
 Old Vulquencer projects open with FM Editor off. An MPC track saved as
 FMQuencer uses a separate plugin ID. To move its sound and sequence to
 Vulquencer, save them to slots in FMQuencer and load them from Vulquencer.
 
 ONE-WAY MIDI CONNECTION
 1. Connect the MPC's physical MIDI OUT A or B to Volca FM2 MIDI IN with
-   a 3.5 mm Type A MIDI adapter. Tap FM Out on the Volca page
+   a 3.5 mm Type A MIDI adapter. Tap FM Out on the Master page
    and use the MPC wheel to choose the jack you plugged into. On the Volca,
    enable MIDI ShortMessage for notes and CC.
 2. Enable Track and disable Global for the Step 32 MIDI Out input.
@@ -20,7 +21,7 @@ ONE-WAY MIDI CONNECTION
    channel All, Monitor In. Enable Track for the physical MPC output in
    Preferences > MIDI / Sync, and select that output and the Volca's channel
    on the track. This track carries sequencer notes and supports native note recording.
-3. On the Volca page, set Volca notes and FM2 channel to the Volca's receive
+3. On Master, set Note A and FM2 channel to the Volca's receive
    channel. The former controls the sequencer notes. The latter controls
    both the CC and operator editor messages.
 4. To layer the OB-6, connect the other physical MPC output to the OB-6.
@@ -38,33 +39,37 @@ channel. This also releases manually held notes on that channel. Long
 envelope releases and reverb tails can still be audible.
 
 CONTROL THE VOLCA'S LOADED SOUND
-Open Volca. A knob turn sends a MIDI CC immediately for modulator/carrier
+Cycle Master to Volca CC. A knob turn sends a MIDI CC immediately for modulator/carrier
 attack and decay, LFO rate and pitch depth, chorus or reverb. The values
-shown are the MPC settings. Algorithm on the Volca page uses CC48 even
+shown are the MPC settings. Algorithm on the Master page uses CC48 even
 with Send Voice off and shares its value with every operator page. Touch a value to choose its Q-Link bank. The four
 Q-Links map to the four values in that column, top to bottom.
 
 BUILD A VOICE ON THE MPC
-Tap OP 1 to open the first operator. Tap that same bottom tab again to cycle
-through OP 2 to OP 6. Each operator has its own output, tuning, envelope and
-on/off values. Algorithm and Feedback are shared by the voice.
-The diagram on Volca and each Operator page follows the Algorithm value.
-Carriers connect to the audio output. Modulators connect to other operators.
-The feedback label shows where the selected algorithm routes feedback.
-Tap a value and turn the wheel, or use the column's Q-Links. Higher rates
-move faster. On key-down, R1 moves from L4 to L1, R2 continues to L2,
-and R3 moves to L3, which holds while the key stays down. On key-up, R4
-moves from the current level toward L4. L4 is also the next starting level.
-A carrier envelope shapes volume. A modulator envelope shapes tone.
-Zero OP Envelope sets the eight envelope values of the displayed operator to
-zero. With Send Voice on, the edit goes to the Volca. All-zero levels silence
+Cycle the OP tab through OP 1–6. Choose a template and tap Apply Template,
+then adjust the times and levels. Hold is available when Knee equals the
+attack peak. Otherwise that stage is the transient decay. A dash marks an
+unavailable time. Release estimates use the held level or an earlier level
+on one-shot shapes. Early note-off can give a different release duration.
+
+Master scales the current native envelopes. Master edits can exclude any
+operator. Manual changes to an operator envelope or a change of algorithm or
+exclusions re-center the Master controls and keep the adjusted voice.
+Pitch EG is under Master. Kick Drop starts at +6 semitones, bends to zero
+and returns slowly on key-up. The pitch envelope shares a start/return level.
+All displayed milliseconds are estimates before hardware calibration.
+
+Cycle Patterns to Raw 1–6 for the original R1–R4 and L1–L4 fields.
+Zero OP Envelope there clears the displayed operator’s rates and levels.
+With Send Voice on, the edit goes to the Volca. All-zero levels silence
 that operator. After a short pause in editing (75 ms), the MPC sends
 the edited voice. Knob changes made during a send are delivered afterward.
 Send Voice starts off. Switch it on to send the MPC's voice to the Volca's
 temporary edit buffer. That replaces the currently loaded temporary sound.
 Keep Send Voice on while alternating between the main and operator pages.
 Switching a page alone sends no sound settings.
-Wheel and Q-Link edits update the same stored operator values.
+Wheel and Q-Link edits update the same stored operator values. A patch or
+project saved with operator exclusions requires 2.1.0 or later to reopen.
 Knob edits then send automatically after a short pause. Voice messages go
 directly to the selected physical FM Out jack. Changing the jack turns
 Send Voice off until you switch it on again.
@@ -108,9 +113,9 @@ means the plugin found no unique writable hardware port with that name.
 No return cable is needed. For this release, also check the Patterns tab,
 save and reload a slot, and verify the folder on a PC. Turn Default pitch
 with one individually pitched step and check that it stays where you set it.
-On OP 1, edit R2 and L2 with the wheel and Q-Links. Switch to OP 2 and
-back and check that OP 1 kept both values. Try a small Carrier decay change
-on Volca, then change OP 1 by one increment and play the same note again.
+On OP 1, edit Transient Decay and Knee with the wheel and Q-Links. Switch
+to Raw 1 and back, then check that OP 1 kept both values. Try a small
+Carrier decay change on Volca CC, then edit OP 1 and play the same note again.
 
 INDUSTRIAL & METAL VOICE LIBRARY
 Download FM-1_industrial.syx from the curator at

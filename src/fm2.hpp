@@ -1,5 +1,7 @@
 #pragma once
 
+#include "envelopes.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -9,6 +11,7 @@ namespace fm2 {
 
 using Voice = std::array<uint8_t, 140>;
 constexpr size_t dxSize = 128;
+constexpr int pitchOffset = 102;
 using Dump = std::array<uint8_t, 168>;
 inline std::array<uint8_t, 6> header(uint8_t channel)
 {
@@ -145,6 +148,72 @@ public:
         restore(voiceFields + 5, (dx[114] * 128 + 99) / 100);
     }
 
+    eg::Envelope envelope(int op) const
+    {
+        eg::Envelope result;
+        const int offset = op * operatorControls + Rate1;
+        for (int i = 0; i < 4; ++i) {
+            result.rates[i] = value(offset + i);
+            result.levels[i] = value(offset + 4 + i);
+        }
+        return result;
+    }
+
+    eg::Envelope pitchEnvelope() const
+    {
+        if (!imported_.load(std::memory_order_acquire)) return {};
+        eg::Envelope result;
+        for (int i = 0; i < 4; ++i) {
+            result.rates[i] = base_[pitchOffset + i].load(std::memory_order_relaxed);
+            result.levels[i] = base_[pitchOffset + 4 + i].load(std::memory_order_relaxed);
+        }
+        return result;
+    }
+
+    // Publish one revision for a preset or multi-operator gesture. A MIDI
+    // worker already packing a voice will discard a partially edited packet.
+    unsigned setEnvelopes(const eg::Operators& envelopes, unsigned mask)
+    {
+        envelopeEpoch_.fetch_add(1, std::memory_order_acq_rel);
+        unsigned changed = 0;
+        for (int op = 0; op < 6; ++op) {
+            if (!(mask & (1u << op))) continue;
+            const auto& next = envelopes[op];
+            const int offset = op * operatorControls + Rate1;
+            for (int i = 0; i < 8; ++i) {
+                const unsigned v = i < 4 ? next.rates[i] : next.levels[i - 4];
+                if (values_[offset + i].exchange(v, std::memory_order_relaxed) != v)
+                    changed |= 1u << op;
+            }
+        }
+        if (changed) revision_.fetch_add(1, std::memory_order_release);
+        envelopeEpoch_.fetch_add(1, std::memory_order_release);
+        return changed;
+    }
+
+    bool setPitchEnvelope(const eg::Envelope& next)
+    {
+        const auto current = pitchEnvelope();
+        if (current.rates == next.rates && current.levels == next.levels) return false;
+        envelopeEpoch_.fetch_add(1, std::memory_order_acq_rel);
+        if (imported_.load(std::memory_order_relaxed)) {
+            for (int i = 0; i < 4; ++i) {
+                base_[pitchOffset + i].store(next.rates[i], std::memory_order_relaxed);
+                base_[pitchOffset + 4 + i].store(next.levels[i], std::memory_order_relaxed);
+            }
+        } else {
+            // Use the existing packed DX payload so pitches also round-trip
+            // through older versions of the patch and project formats.
+            auto bytes = defaultVoice();
+            std::copy(next.rates.begin(), next.rates.end(), bytes.begin() + pitchOffset);
+            std::copy(next.levels.begin(), next.levels.end(), bytes.begin() + pitchOffset + 4);
+            setBase(bytes.data());
+        }
+        revision_.fetch_add(1, std::memory_order_release);
+        envelopeEpoch_.fetch_add(1, std::memory_order_release);
+        return true;
+    }
+
     bool armed() const { return armed_.load(std::memory_order_acquire); }
     int status() const { return status_.load(std::memory_order_acquire); }
 
@@ -247,8 +316,12 @@ public:
         }
         if (!pendingVoice_ || (now - since_ < 75 && !expedited_.load(std::memory_order_acquire)) || (attempted_ && now - lastSend_ < interval_)) return;
         const auto recall = recall_.load(std::memory_order_acquire);
+        const auto envelopeEpoch = envelopeEpoch_.load(std::memory_order_acquire);
+        if (envelopeEpoch & 1) return;
         const auto packet = encode(voice(), channel);
-        if (!armed()) return;
+        std::atomic_thread_fence(std::memory_order_acq_rel);
+        if (!armed() || envelopeEpoch_.load(std::memory_order_acquire) != envelopeEpoch ||
+            revision_.load(std::memory_order_acquire) != revision) return;
         expedited_.exchange(0, std::memory_order_acq_rel);
         const auto result = sendVoice(packet.data(), packet.size());
         status_.store(result, std::memory_order_release);
@@ -265,14 +338,19 @@ public:
     }
 
 private:
-    Voice voice() const
+    static Voice defaultVoice()
     {
         Voice bytes{};
-        if (!copyBase(bytes.data())) {
-            bytes[117] = 24;
-            constexpr char name[] = "VULQUENCER";
-            std::copy_n(name, 10, bytes.begin() + 118);
-        }
+        bytes[117] = 24;
+        constexpr char name[] = "VULQUENCER";
+        std::copy_n(name, 10, bytes.begin() + 118);
+        return bytes;
+    }
+
+    Voice voice() const
+    {
+        auto bytes = defaultVoice();
+        copyBase(bytes.data());
         for (int i = 0; i < voiceFields; ++i) putField(bytes, i, value(i));
         for (int i = 0; i < 4; ++i) bytes[128 + i] = value(voiceFields + i);
         // The two LFO CCs cover the patch's 0–99 parameter range.
@@ -285,7 +363,7 @@ private:
     std::array<std::atomic<uint8_t>, dxSize> base_{};
     std::atomic<uint32_t> imported_{0};
     std::array<std::atomic<uint32_t>, fieldCount> values_{};
-    std::atomic<uint32_t> armed_{0}, macros_{0}, revision_{0}, status_{Local};
+    std::atomic<uint32_t> armed_{0}, macros_{0}, revision_{0}, status_{Local}, envelopeEpoch_{0};
     std::atomic<uint32_t> recall_{0}, expedited_{0};
     uint32_t lastRecall_ = 0;
     bool restoreKnobs_ = true;

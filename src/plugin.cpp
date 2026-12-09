@@ -14,7 +14,7 @@ using namespace step32;
 
 constexpr char name[] = "Vulquencer";
 constexpr char vendor[] = "John Quintero";
-constexpr int version = 2000;
+constexpr int version = 2100;
 enum Param { Reserved, Length, Velocity, Gate, Playhead, FirstStep };
 constexpr int steps = 64;
 constexpr int dynamics = FirstStep + steps * 2;
@@ -27,7 +27,15 @@ enum Extra { MidiA = copyNext + 3, MidiB, FmChannel, FmSend, FmStatus, FmFirst }
 constexpr int SysExOut = FmFirst + fm2::fieldCount;
 constexpr int defaultPitch = SysExOut + 1;
 constexpr int useDefault = defaultPitch + 1;
-enum PatternParam { PatternSlot = useDefault + 4, SavePattern, LoadPattern, PatternMessage, ResetEnvelope, BankVoice = ResetEnvelope + 6, LoadVoice, FmEditor, StepGate, SaveMidi = StepGate + steps, LoadMidi, SavePatch, LoadPatch, PatchSlot, paramCount };
+enum PatternParam { PatternSlot = useDefault + 4, SavePattern, LoadPattern, PatternMessage, ResetEnvelope, BankVoice = ResetEnvelope + 6, LoadVoice, FmEditor, StepGate, SaveMidi = StepGate + steps, LoadMidi, SavePatch, LoadPatch, PatchSlot };
+namespace eg = fm2::eg;
+enum EnvelopeParam {
+    EgMaster = PatchSlot + 1, EgOperator = EgMaster + eg::macroCount,
+    EgPitch = EgOperator + 6 * eg::ampCount, EgExclude = EgPitch + eg::pitchCount,
+    EgPreset = EgExclude + 6, EgApply = EgPreset + 6, EgKick = EgApply + 6, paramCount
+};
+constexpr int operatorView(int op) { return EgOperator + op * eg::ampCount; }
+constexpr uint32_t displayToken(int index, int value) { return (unsigned(index) << 9) | unsigned(value); }
 constexpr uint32_t loadRequest = 64, bankRequest = 128, kindShift = 8;
 constexpr const char* slotActions[] = {"SavMIDI", "LodMIDI", "SavePat", "LoadPat"};
 constexpr int middleC = 60;
@@ -43,10 +51,18 @@ constexpr int v7Settings = v6Size;
 constexpr int v7Gates = v7Settings + 1;
 constexpr int v7Size = v7Gates + steps;
 constexpr int v8PatchSlot = v7Size;
-using Chunk = std::array<uint8_t, v8PatchSlot + 1>;
+constexpr int v8Size = v8PatchSlot + 1;
+constexpr int v9Excluded = v8Size;
+using Chunk = std::array<uint8_t, v9Excluded + 1>;
 size_t chunkBytes(const Chunk& chunk)
 {
-    return chunk[4] == 8 ? chunk.size() : chunk[4] == 7 ? v7Size : chunk[4] == 6 ? v6Size : v5Size;
+    switch (chunk[4]) {
+        case 9: return chunk.size();
+        case 8: return v8Size;
+        case 7: return v7Size;
+        case 6: return v6Size;
+        default: return v5Size;
+    }
 }
 constexpr unsigned maxInstances = 16;
 std::atomic<uint32_t> slots{0};
@@ -58,6 +74,17 @@ constexpr bool isStepPitch(int parameter) { return parameter >= FirstStep && par
 struct Range { int low, high, initial; };
 constexpr Range range(int parameter)
 {
+    if (parameter >= EgMaster) {
+        if (parameter < EgOperator) return {0, 200, eg::neutralMacro};
+        if (parameter < EgPitch) {
+            const int control = (parameter - EgOperator) % eg::ampCount;
+            return {0, control == eg::Knee || control == eg::Sustain ? 100 : eg::timeMaximum, 0};
+        }
+        if (parameter < EgExclude)
+            return {0, parameter < EgPitch + eg::RiseTime ? 99 : eg::timeMaximum, 0};
+        if (parameter >= EgPreset && parameter < EgApply) return {0, eg::Reverse, 0};
+        return {0, 1, 0};
+    }
     if (parameter == defaultPitch) return {0, 127, middleC};
     if (parameter == PatchSlot) return {1, patternSlots, 1};
     if (parameter >= SaveMidi) return {0, 1, 0};
@@ -227,7 +254,7 @@ private:
                     const auto limits = range(index);
                     const int value = plain(index);
                     // A display refresh can be echoed back by the host.
-                    displayEcho_.store((index << 8) | value, std::memory_order_release);
+                    displayEcho_.store(displayToken(index, value), std::memory_order_release);
                     host_(&effect, audioMasterAutomate, index, 0, nullptr,
                           float(value - limits.low) / (limits.high - limits.low));
                     displayEcho_.store(0, std::memory_order_release);
@@ -245,6 +272,11 @@ private:
 
     int plain(int index) const
     {
+        if (index >= EgOperator && index < EgPitch) {
+            const int field = index - EgOperator;
+            return eg::ampValue(fm_.envelope(field / eg::ampCount), eg::AmpControl(field % eg::ampCount));
+        }
+        if (index >= EgPitch && index < EgExclude) return eg::pitchValue(fm_.pitchEnvelope(), index - EgPitch);
         if (index >= FmFirst && index < SysExOut) return fm_.value(index - FmFirst);
         if (index == FmStatus) return midi_.ready() ? fm_.status() : fm2::NoPort;
         if (index == FmSend) return fm_.armed();
@@ -322,6 +354,7 @@ private:
         const bool send = fm_.armed() && plain(FmEditor);
         fm_.disarm();
         fm_.importDx(dx);
+        restoreEnvelopeViews(0);
         for (int i = 0; i < fm2::fieldCount; ++i) refresh(FmFirst + i);
         fm_.arm(send);
         stateEpoch_.fetch_add(1, std::memory_order_seq_cst);
@@ -344,6 +377,7 @@ private:
         const bool patch = kind == Recall::Patch;
         if (patch && !plain(FmEditor)) return PatternStatus::Ready;
         const char* magic = patch ? "FQV1" : "FQS1";
+        bool extended = false;
         const auto* sections = patch ? patchSections : midiSections;
         const auto count = patch ? std::size(patchSections) : std::size(midiSections);
         std::array<uint8_t, patternSize + steps + 16> payload{};
@@ -368,7 +402,10 @@ private:
                        load(state.data(), size, kind) ? PatternStatus::Loaded : PatternStatus::Invalid;
             }
             if (status != PatternStatus::Loaded) return status;
-            if (size != length || std::memcmp(payload.data(), magic, 4) || (patch && payload[4] > 1))
+            extended = patch && size == length + 1 && !std::memcmp(payload.data(), "FQV2", 4);
+            if ((extended && payload[length] > 63) ||
+                (!extended && (size != length || std::memcmp(payload.data(), magic, 4))) ||
+                (patch && payload[4] > 1))
                 return PatternStatus::Invalid;
         }
         {
@@ -383,13 +420,18 @@ private:
             cursor += bytes;
         }
         if (!loading) {
-            std::memcpy(payload.data(), magic, 4);
+            extended = patch && state[v9Excluded];
+            std::memcpy(payload.data(), extended ? "FQV2" : magic, 4);
             if (patch) payload[4] = state[v7Settings] & 1;
+            if (extended) payload[length++] = state[v9Excluded];
             return files_.save(kind, slot, payload.data(), length);
         }
-        state[4] = 7;
-        if (patch) state[v7Settings] = (state[v7Settings] & 2) | payload[4];
-        return load(state.data(), v7Size, kind) ? PatternStatus::Loaded : PatternStatus::Invalid;
+        state[4] = extended ? 9 : 7;
+        if (patch) {
+            state[v7Settings] = (state[v7Settings] & 2) | payload[4];
+            state[v9Excluded] = extended ? payload[length] : 0;
+        }
+        return load(state.data(), chunkBytes(state), kind) ? PatternStatus::Loaded : PatternStatus::Invalid;
     }
 
     void handlePatternRequest(uint32_t request)
@@ -425,6 +467,126 @@ private:
         copying_.fetch_sub(1, std::memory_order_seq_cst);
     }
 
+    void resetMaster()
+    {
+        if (!masterActive_) return;
+        masterActive_ = false;
+        for (int i = EgMaster; i < EgOperator; ++i)
+            if (param_[i].exchange(eg::neutralMacro, std::memory_order_relaxed) != eg::neutralMacro) refresh(i);
+    }
+
+    unsigned excludedOperators() const
+    {
+        unsigned mask = 0;
+        for (int op = 0; op < 6; ++op) mask |= unsigned(plain(EgExclude + op)) << op;
+        return mask;
+    }
+
+    void restoreEnvelopeViews(unsigned excluded)
+    {
+        lastEnvelopeEdit_ = 0;
+        resetMaster();
+        for (int op = 0; op < 6; ++op) {
+            param_[EgExclude + op].store((excluded >> op) & 1, std::memory_order_relaxed);
+            param_[EgPreset + op].store(0, std::memory_order_relaxed);
+            param_[EgApply + op].store(0, std::memory_order_relaxed);
+            param_[ResetEnvelope + op].store(0, std::memory_order_relaxed);
+            refresh(EgExclude + op);
+            refresh(EgPreset + op);
+        }
+        param_[EgKick].store(0, std::memory_order_relaxed);
+        for (int i = EgOperator; i < EgExclude; ++i) refresh(i);
+    }
+
+    bool applyEnvelopes(const eg::Operators& next, unsigned mask)
+    {
+        eg::Operators before{};
+        for (int op = 0; op < 6; ++op)
+            if (mask & (1u << op)) before[op] = fm_.envelope(op);
+        const auto changed = fm_.setEnvelopes(next, mask);
+        for (int op = 0; op < 6; ++op) {
+            if (!(changed & (1u << op))) continue;
+            const int raw = FmFirst + op * fm2::operatorControls + fm2::Rate1;
+            for (int i = 0; i < 4; ++i) {
+                if (before[op].rates[i] != next[op].rates[i]) refresh(raw + i);
+                if (before[op].levels[i] != next[op].levels[i]) refresh(raw + 4 + i);
+            }
+            for (int i = 0; i < eg::ampCount; ++i) {
+                const auto control = eg::AmpControl(i);
+                if (eg::ampValue(before[op], control) != eg::ampValue(next[op], control))
+                    refresh(operatorView(op) + i);
+            }
+        }
+        return changed != 0;
+    }
+
+    void applyOperator(int op, const eg::Envelope& env)
+    {
+        lastEnvelopeEdit_ = 0;
+        eg::Operators next{};
+        next[op] = env;
+        if (applyEnvelopes(next, 1u << op)) resetMaster();
+    }
+
+    void editEnvelope(int index, int value)
+    {
+        // Ignore duplicate touch/host updates after snapping to a native
+        // rate. The next distinct value or edit starts from the real bytes.
+        const uint32_t gesture = displayToken(index, value);
+        if (lastEnvelopeEdit_ == gesture) return;
+        lastEnvelopeEdit_ = 0;
+        if (index < EgOperator) {
+            if (plain(index) == value) return;
+            if (!masterActive_) {
+                for (int op = 0; op < 6; ++op) masterBase_[op] = fm_.envelope(op);
+                masterActive_ = true;
+            }
+            param_[index].store(value, std::memory_order_relaxed);
+            eg::MacroValues macros{};
+            for (int i = 0; i < eg::macroCount; ++i) macros[i] = plain(EgMaster + i);
+            const unsigned carrierMask = eg::carrierMasks[fm_.value(fm2::algorithmField)];
+            const unsigned editable = 63u & ~excludedOperators();
+            auto next = masterBase_;
+            for (int op = 0; op < 6; ++op)
+                if (editable & (1u << op)) next[op] = eg::applyMacros(masterBase_[op], macros, carrierMask & (1u << op));
+            applyEnvelopes(next, editable);
+            if (std::all_of(macros.begin(), macros.end(), [](int v) { return v == eg::neutralMacro; }))
+                masterActive_ = false;
+            return;
+        }
+        if (index < EgPitch) {
+            if (plain(index) == value) return;
+            const int field = index - EgOperator, op = field / eg::ampCount;
+            auto env = fm_.envelope(op);
+            eg::editAmp(env, eg::AmpControl(field % eg::ampCount), value);
+            applyOperator(op, env);
+            lastEnvelopeEdit_ = gesture;
+            refresh(index);
+            return;
+        }
+        if (index < EgExclude || index == EgKick) {
+            auto env = fm_.pitchEnvelope();
+            if (index == EgKick) {
+                if (param_[index].exchange(value, std::memory_order_relaxed) || !value) return;
+                env = eg::kickDrop();
+            } else {
+                if (plain(index) == value) return;
+                eg::editPitch(env, index - EgPitch, value);
+                lastEnvelopeEdit_ = gesture;
+                refresh(index);
+            }
+            if (fm_.setPitchEnvelope(env))
+                for (int i = EgPitch; i < EgExclude; ++i) refresh(i);
+            return;
+        }
+        const auto old = param_[index].exchange(value, std::memory_order_relaxed);
+        if (index < EgPreset && old != unsigned(value)) resetMaster();
+        if (index >= EgApply && !old && value) {
+            const int op = index - EgApply, selection = plain(EgPreset + op);
+            if (selection) applyOperator(op, eg::preset(eg::Preset(selection)));
+        }
+    }
+
     static float getParam(AEffect* effect, int index)
     {
         if (index < 0 || index >= paramCount) return 0;
@@ -440,8 +602,14 @@ private:
         const int value = limits.low + static_cast<int>(std::clamp(input, 0.0f, 1.0f) *
                                                         (limits.high - limits.low) + 0.5f);
         auto& plugin = self(effect);
-        if (plugin.displayEcho_.load(std::memory_order_acquire) == uint32_t((index << 8) | value)) return;
-        if (plugin.stateEpoch_.load(std::memory_order_acquire) & 1) return;
+        if (plugin.displayEcho_.load(std::memory_order_acquire) == displayToken(index, value)) return;
+        const auto epoch = plugin.stateEpoch_.load(std::memory_order_acquire);
+        if (epoch & 1) return;
+        if (index >= EgMaster) {
+            const std::lock_guard<std::mutex> lock(plugin.stateMutex_);
+            if (plugin.stateEpoch_.load(std::memory_order_acquire) == epoch) plugin.editEnvelope(index, value);
+            return;
+        }
         if (index == PatternSlot || index == PatchSlot) {
             if (plugin.param_[index].exchange(value, std::memory_order_relaxed) != unsigned(value) &&
                 plugin.plain(PatternMessage) != int(PatternStatus::NoDrive)) {
@@ -486,12 +654,10 @@ private:
             return;
         }
         if (index >= ResetEnvelope) {
-            if (plugin.param_[index].exchange(value, std::memory_order_relaxed) || !value) return;
-            const int first = (index - ResetEnvelope) * fm2::operatorControls + fm2::Rate1;
-            for (int i = first; i < first + 8; ++i) {
-                plugin.fm_.set(i, 0);
-                plugin.refresh(FmFirst + i);
-            }
+            const std::lock_guard<std::mutex> lock(plugin.stateMutex_);
+            if (plugin.stateEpoch_.load(std::memory_order_acquire) != epoch ||
+                plugin.param_[index].exchange(value, std::memory_order_relaxed) || !value) return;
+            plugin.applyOperator(index - ResetEnvelope, {});
             return;
         }
         if (index >= useDefault) {
@@ -521,7 +687,24 @@ private:
             return;
         }
         if (index >= FmFirst) {
-            if (plugin.fm_.set(index - FmFirst, value)) plugin.refresh(index);
+            const int field = index - FmFirst;
+            const int control = field % fm2::operatorControls;
+            if (field < fm2::algorithmField && control >= fm2::Rate1 && control <= fm2::Level4) {
+                const std::lock_guard<std::mutex> lock(plugin.stateMutex_);
+                if (plugin.stateEpoch_.load(std::memory_order_acquire) != epoch ||
+                    plugin.plain(index) == value) return;
+                const int op = field / fm2::operatorControls;
+                auto env = plugin.fm_.envelope(op);
+                if (control < fm2::Level1) env.rates[control - fm2::Rate1] = uint8_t(value);
+                else env.levels[control - fm2::Level1] = uint8_t(value);
+                plugin.applyOperator(op, env);
+            } else if (field == fm2::algorithmField) {
+                const std::lock_guard<std::mutex> lock(plugin.stateMutex_);
+                if (plugin.stateEpoch_.load(std::memory_order_acquire) == epoch && plugin.fm_.set(field, value)) {
+                    plugin.resetMaster();
+                    plugin.refresh(index);
+                }
+            } else if (plugin.fm_.set(field, value)) plugin.refresh(index);
             return;
         }
         if (index == FmStatus) return;
@@ -669,6 +852,8 @@ private:
         for (int i = 0; i < fm2::fieldCount; ++i) target[routingSize + i] = uint8_t(fm_.value(i));
         target[v8PatchSlot] = uint8_t(plain(PatchSlot));
         if (target[v8PatchSlot] != 1) target[4] = 8;
+        target[v9Excluded] = uint8_t(excludedOperators());
+        if (target[v9Excluded]) target[4] = 9;
     }
 
     bool load(const void* input, VstIntPtr size, Recall kind = Recall::Project)
@@ -676,9 +861,9 @@ private:
         const auto* data = static_cast<const uint8_t*>(input);
         constexpr auto currentSize = std::tuple_size<Chunk>::value;
         if (!data || (size != 40 && size != patternSize && size != oldVulquencerSize && size != routingSize && size != voiceSize &&
-                      size != v5Size && size != v6Size && size != v7Size && size != currentSize) || std::memcmp(data, "JQ32", 4)) return false;
+                      size != v5Size && size != v6Size && size != v7Size && size != v8Size && size != currentSize) || std::memcmp(data, "JQ32", 4)) return false;
         const bool legacy = size == 40;
-        const int format = legacy ? 1 : size == patternSize ? 2 : (size == routingSize || size == oldVulquencerSize) ? 3 : size == voiceSize ? 4 : size == v5Size ? 5 : size == v6Size ? 6 : size == v7Size ? 7 : 8;
+        const int format = legacy ? 1 : size == patternSize ? 2 : (size == routingSize || size == oldVulquencerSize) ? 3 : size == voiceSize ? 4 : size == v5Size ? 5 : size == v6Size ? 6 : size == v7Size ? 7 : size == v8Size ? 8 : 9;
         if (data[4] != format || data[5] < 1 || data[5] > (legacy ? 32 : 64) ||
             !data[6] || data[6] > 127 || !data[7] || data[7] > 100) return false;
         if (!legacy) for (int page = 0; page < 4; ++page)
@@ -689,7 +874,8 @@ private:
         const int maskOffset = pitchOffset + 2;
         if (format >= 7 && (data[v7Settings] > 3 ||
             std::any_of(data + v7Gates, data + v7Size, [](uint8_t gate) { return gate > 100; }))) return false;
-        if (format == 8 && (data[v8PatchSlot] < 1 || data[v8PatchSlot] > patternSlots)) return false;
+        if (format >= 8 && (data[v8PatchSlot] < 1 || data[v8PatchSlot] > patternSlots)) return false;
+        if (format == 9 && data[v9Excluded] > 63) return false;
         const bool imported = format == 6 || (format >= 7 && (data[v7Settings] & 1));
         if (imported && !fm2::validDx(data + v5Size)) return false;
         if (format >= 6 && (data[v6Size-1] < 1 || data[v6Size-1] > 64)) return false;
@@ -721,7 +907,7 @@ private:
                 restore(i, hasRouting ? data[patternSize + i - MidiA] : range(i).initial);
             restore(SysExOut, format >= 4 ? data[routingSize - 1] : 0);
             restore(PatternSlot, current ? data[pitchOffset + 1] : 1);
-            restore(PatchSlot, format == 8 ? data[v8PatchSlot] : 1);
+            restore(PatchSlot, format >= 8 ? data[v8PatchSlot] : 1);
             for (int index = SaveMidi; index < PatchSlot; ++index)
                 param_[index].store(0, std::memory_order_relaxed);
         }
@@ -741,6 +927,7 @@ private:
                     refresh(FmFirst + i);
                 }
             }
+            restoreEnvelopeViews(format == 9 ? data[v9Excluded] : 0);
             fm_.arm(send);
             if (send) fm_.expediteRecall();
             refresh(FmSend);
@@ -795,11 +982,48 @@ private:
         active_.store(active ? 1 : 0, std::memory_order_release);
     }
 
+    static const char* envelopeLabel(int index)
+    {
+        static constexpr const char* master[] = {"Attack", "Length", "Punch", "Snap", "Body", "Texture", "Tail"};
+        static constexpr const char* op[] = {"Attack", "Hold", "TranDec", "Knee", "BodyDec", "Sustain", "Release"};
+        static constexpr const char* pitch[] = {"Peak", "Bend", "Held", "Home", "Rise", "Fall", "Settle", "Return"};
+        if (index < EgOperator) return master[index - EgMaster];
+        if (index < EgPitch) return op[(index - EgOperator) % eg::ampCount];
+        if (index < EgExclude) return pitch[index - EgPitch];
+        if (index < EgPreset) return "Exclude";
+        if (index < EgApply) return "Preset";
+        return index < EgKick ? "Apply" : "Kick";
+    }
+
+    static void envelopeText(int index, unsigned value, char* text)
+    {
+        if (index < EgOperator) {
+            std::snprintf(text, 8, "%+d%%", int(value % 201) - eg::neutralMacro);
+        } else if (index < EgExclude) {
+            const int control = (index - EgOperator) % eg::ampCount;
+            if (index < EgPitch && (control == eg::Knee || control == eg::Sustain))
+                std::snprintf(text, 8, "%u%%", value % 101);
+            else if (index >= EgPitch && index < EgPitch + eg::RiseTime)
+                std::snprintf(text, 8, "%+.2f", eg::pitchLevels[value % 100] * 0.375);
+            else if (value) std::snprintf(text, 8, "%u", unsigned(eg::milliseconds(value)) % 1000000);
+            else copyText(text, "--", 8);
+        } else if (index < EgPreset) {
+            copyText(text, value ? "Exclude" : "Include", 8);
+        } else if (index < EgApply) {
+            static constexpr const char* labels[] = {"Choose", "Impulse", "Decay", "Dual", "ADSR", "Swell", "Reverse"};
+            copyText(text, labels[value], 8);
+        } else {
+            copyText(text, envelopeLabel(index), 8);
+        }
+    }
+
     void valueText(int index, char* text) const
     {
         const auto limits = range(index);
         const unsigned value = static_cast<unsigned>(std::clamp(plain(index), limits.low, limits.high));
-        if (index == PatchSlot) {
+        if (index >= EgMaster) {
+            envelopeText(index, value, text);
+        } else if (index == PatchSlot) {
             std::snprintf(text, 8, "%02u", value % 100);
         } else if (index >= SaveMidi) {
             copyText(text, slotActions[index - SaveMidi], 8);
@@ -877,7 +1101,9 @@ private:
             case effSetChunk: return plugin.load(data, value);
             case effGetParamName:
                 if (!text || index < 0 || index >= paramCount) return 0;
-                if (index < FirstStep) {
+                if (index >= EgMaster) {
+                    copyText(text, envelopeLabel(index), 8);
+                } else if (index < FirstStep) {
                     static constexpr const char* names[] = {"Reserve", "Length", "Legacy", "Gate", "Playing"};
                     copyText(text, names[index], 8);
                 } else if (index == PatchSlot) {
@@ -926,7 +1152,17 @@ private:
             case effGetParamDisplay:
                 if (text && index >= 0 && index < paramCount) plugin.valueText(index, text);
                 return 1;
-            case effGetParamLabel: copyText(text, index == Gate ? "%" : "", 8); return 1;
+            case effGetParamLabel: {
+                const char* unit = index == Gate ? "%" : "";
+                if (index >= EgOperator && index < EgPitch) {
+                    const int control = (index - EgOperator) % eg::ampCount;
+                    unit = control == eg::Knee || control == eg::Sustain ? "%" : "ms";
+                } else if (index >= EgPitch && index < EgExclude) {
+                    unit = index < EgPitch + eg::RiseTime ? "st" : "ms";
+                }
+                copyText(text, unit, 8);
+                return 1;
+            }
             case effGetProgramName: copyText(text, "Init", 24); return 1;
             case effGetProgramNameIndexed:
                 if (index != 0) return 0;
@@ -975,6 +1211,9 @@ private:
     HostTransport clock_;
     MidiOutput midi_;
     fm2::Editor fm_;
+    eg::Operators masterBase_{};
+    bool masterActive_ = false;
+    uint32_t lastEnvelopeEdit_ = 0;
     pthread_t midiThread_{}, displayThread_{};
     bool opened_ = false, midiStarted_ = false, displayStarted_ = false;
     unsigned slot_ = 0;

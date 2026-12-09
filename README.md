@@ -1,11 +1,10 @@
-# Vulquencer 2.0.0
+# Vulquencer 2.1.0
 
 An ARMv7 sequencer and optional one-way Volca FM2 editor for the original
-standalone MPC Live. Version 2.0.0 brings the FMQuencer 1.7.2 feature set
-into Vulquencer, including per-step note length, operator routing diagrams,
-DX7 voice loading, and separate pattern and patch registries.
+standalone MPC Live. Version 2.1.0 adds numeric operator and pitch envelopes,
+algorithm-aware master controls, and percussion envelope templates.
 
-[Download the MPC Live install ZIP](../../raw/main/releases/Vulquencer-2.0.0-MPC-Live-ARMv7.zip)
+[Download the MPC Live install ZIP](../../raw/main/releases/Vulquencer-2.1.0-MPC-Live-ARMv7.zip)
 and see [installation and migration](docs/INSTALL.txt).
 
 The four sequencer pages retain the 64-step engine, chance, octave variation,
@@ -16,14 +15,21 @@ the ALSA approach used by [Sysex Bandit](https://github.com/dreamstaticsounds/sy
 The editor uses a single outbound MIDI cable. Send Voice sends the six-operator
 voice and recalls the two effects and algorithm on activation.
 
-The Volca tab controls the sound currently loaded on the Volca using CC.
-The six operator sub-tabs have fixed, independent parameter indices and
-Q-Link mappings. Each has sixteen numeric controls. The four rate rows show the level
-transition, and the level rows identify the attack, intermediate, held and release targets. They edit a
-local voice starting from a basic additive patch. Enable Send Voice to load
-that voice into the Volca's temporary edit buffer and send operator edits after a short pause in movement.
-Zero OP Envelope clears the displayed operator’s four rates and four levels. The supported Korg messages and packed voice layout
-are in the [FM2 MIDI implementation](https://cdn.korg.com/us/support/download/files/b0ec4b721695a217d1ecaa248a93ab78.txt).
+With Send Voice on, edit envelopes on **Master**, **OP 1–6** and **Pitch EG**.
+Each operator can be excluded from the Master controls. Choose and apply an
+operator template or use **Kick Drop** on Pitch EG to start a pitched drum.
+Cycle **Patterns** to reach the six **Raw** pages. Cycle **Master** for **Pitch EG**
+and the existing **Volca CC** page.
+
+The native DX7 voice stores the shape. Peak Hold shares the second stage with
+Transient Decay and becomes available when the Knee matches the attack peak.
+The operator level percentages describe the DX7 level setting.
+Milliseconds use an unscaled Yamaha DX7 estimate based on
+[MSFA/Dexed](https://github.com/asb2m10/dexed/tree/c314161/source/msfa), with
+pitch timing data under [Apache-2.0](vendor/msfa-LICENSE). Volca FM2 hardware
+calibration is pending. The plugin sends the
+[edit-buffer SysEx](https://cdn.korg.com/us/support/download/files/b0ec4b721695a217d1ecaa248a93ab78.txt)
+after a short pause in editing.
 
 The audio callback uses fixed-size note queues and lock-free parameters.
 The MIDI worker packs and sends CC and voice messages. Projects store the

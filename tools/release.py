@@ -48,8 +48,10 @@ def main():
     if validator.validate(str(output), str(params), strict=True):
         raise SystemExit("Plugin package validation failed.")
 
-    sim = sdk / ".sdk-tools/host_sim"
-    subprocess.run([sim, native, "test", "--playing"], check=True)
+    # The SDK simulator probes the ABI for params.json. The dedicated host
+    # tests also check sequencer MIDI and know which controls are projections
+    # of a quantized voice or temporary UI state.
+    subprocess.run([ROOT / "tools/test.sh"], check=True)
 
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
@@ -60,6 +62,7 @@ def main():
                 package.write(file, Path("VST2 Plugins") / folder / file.relative_to(output))
         package.write(ROOT / "docs/INSTALL.txt", "INSTALL.txt")
         package.write(ROOT / "vendor/inmusic-sdk-LICENSE", "LICENSES/inmusic-sdk.txt")
+        package.write(ROOT / "vendor/msfa-LICENSE", "LICENSES/msfa.txt")
     with ZipFile(archive) as package:
         bad_file = package.testzip()
         if bad_file is not None:

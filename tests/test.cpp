@@ -42,6 +42,10 @@ constexpr int defaultPitch = 466 + fm2::fieldCount;
 constexpr int slotParam = defaultPitch + 5;
 constexpr int statusParam = slotParam + 3;
 constexpr int saveMidi = 642, loadMidi = 643, savePatch = 644, loadPatch = 645, patchSlot = 646;
+namespace eg = fm2::eg;
+constexpr int egMaster = patchSlot + 1, egOperator = egMaster + eg::macroCount;
+constexpr int egPitch = egOperator + 6 * eg::ampCount, egExclude = egPitch + eg::pitchCount;
+constexpr int egPreset = egExclude + 6, egApply = egPreset + 6, egKick = egApply + 6;
 constexpr int oldChunkSize = 336 + fm2::fieldCount;
 
 const auto midiBytes = [] {
@@ -179,7 +183,7 @@ VstIntPtr host(AEffect* effect, VstInt32 opcode, VstInt32 index, VstIntPtr, void
         constexpr int envelope = 465 + 5 * fm2::operatorControls + fm2::Rate1;
         if (index >= envelope && index < envelope + 8)
             publishedOp6Envelope[index-envelope].store(std::lround(value * 99));
-        if (index >= 465 && index < 465 + fm2::fieldCount)
+        if ((index >= 465 && index < 465 + fm2::fieldCount) || index >= egMaster)
             effect->setParameter(effect, index, value); // Synchronous MPC display echo.
         if (index != 4) return 0;
         const int position = static_cast<int>(std::lround(value * 65.0f));
@@ -195,7 +199,7 @@ struct Instance {
     AEffect* effect = VSTPluginMain(host);
     Instance()
     {
-        assert(effect && effect->magic == kEffectMagic && effect->numParams == statusParam + 79);
+        assert(effect && effect->magic == kEffectMagic && effect->numParams == egKick + 1);
         call(effOpen);
         call(effOpen);
         call(effSetSampleRate, 0, 0, nullptr, 44100);
@@ -814,6 +818,118 @@ void testEnvelopeAndStop()
     puts("PASS  once-only physical B stop, all six isolated envelope resets, one final voice send after continuous edits");
 }
 
+void testModernEnvelopes()
+{
+    // Nonlinear, directional timing with distinct distance and rate effects.
+    const auto fall = eg::ampDistance(99, 40);
+    assert(fall > eg::ampDistance(99, 80) && fall > eg::ampDistance(40, 99));
+    assert(eg::ampTime(fall, 40, false) > 10 * eg::ampTime(fall, 80, false));
+    assert(eg::pitchTime(66, 50, 80) == 2 * eg::pitchTime(58, 50, 80));
+    for (int level = 0; level < 100; ++level)
+        assert(eg::nativeLevel(eg::levelPercent(level)) == level);
+    for (int pos = 1; pos <= eg::timeMaximum; ++pos)
+        assert(eg::timePosition(eg::milliseconds(pos)) == pos);
+    for (int shape = eg::Impulse; shape <= eg::Reverse; ++shape) {
+        const auto env = eg::preset(eg::Preset(shape));
+        assert(eg::ampValue(env, eg::Release)); // Early key-up also matters at sustain zero.
+        for (int i = 0; i < eg::ampCount; ++i) {
+            auto copy = env;
+            const auto control = eg::AmpControl(i);
+            eg::editAmp(copy, control, eg::ampValue(env, control));
+            assert(copy.rates == env.rates && copy.levels == env.levels);
+        }
+    }
+
+    Instance plugin;
+    plugin.waitUntilReady();
+    constexpr int raw = 465 + fm2::Rate1, firstOp = 336 + fm2::Rate1;
+    auto legacy = savePattern(plugin);
+    legacy[firstOp] = 46;
+    assert(plugin.call(effSetChunk, 0, legacy.size(), legacy.data()));
+    const auto get = [&](int index) { return plugin.effect->getParameter(plugin.effect, index); };
+    for (int i = egOperator; i < egExclude; ++i) plugin.set(i, get(i));
+    assert(savePattern(plugin) == legacy);
+    plugin.expectText(egOperator + eg::Hold, "--");
+    plugin.set(egOperator + eg::Hold, 0.7f);
+    assert(savePattern(plugin) == legacy);
+
+    size_t packet;
+    {
+        const std::lock_guard<std::mutex> lock(captureMutex);
+        packet = patches.size();
+    }
+    const auto wireVoice = [&] {
+        const auto bytes = getPatch(packet++);
+        fm2::Voice voice{};
+        assert(fm2::decode(bytes.data(), bytes.size(), 1, voice));
+        return voice;
+    };
+    expectedJack.store(3);
+    plugin.set(defaultPitch - 1, 1);
+    plugin.set(463, 1);
+    auto expected = wireVoice();
+    plugin.set(egOperator + eg::Knee, 1);
+    expected[90] = 99; // OP1's L2, which enables the existing equal-level Hold.
+    assert(wireVoice() == expected);
+    plugin.expectText(egOperator + eg::Transient, "--");
+    const float hold = float(eg::timePosition(60)) / eg::timeMaximum;
+    plugin.set(egOperator + eg::Hold, hold);
+    const auto projectedHold = get(egOperator + eg::Hold);
+    plugin.set(egOperator + eg::Hold, hold);
+    assert(get(egOperator + eg::Hold) == projectedHold);
+    expected[86] = uint8_t(std::lround(get(raw + 1) * 99));
+    assert(expected[86] != legacy[firstOp + 1] && wireVoice() == expected);
+
+    // Preset initialization and pitch use one debounced dump each, with no
+    // unrelated operator or voice byte changed.
+    plugin.set(egPreset + 1, float(eg::Impulse) / eg::Reverse);
+    plugin.tap(egApply + 1);
+    const auto impulse = eg::preset(eg::Impulse);
+    std::copy(impulse.rates.begin(), impulse.rates.end(), expected.begin() + 68);
+    std::copy(impulse.levels.begin(), impulse.levels.end(), expected.begin() + 72);
+    assert(wireVoice() == expected);
+    plugin.tap(egKick);
+    const auto kick = eg::kickDrop();
+    std::copy(kick.rates.begin(), kick.rates.end(), expected.begin() + fm2::pitchOffset);
+    std::copy(kick.levels.begin(), kick.levels.end(), expected.begin() + fm2::pitchOffset + 4);
+    assert(wireVoice() == expected);
+    plugin.expectText(egPitch + eg::Peak, "+6.00");
+    plugin.expectText(egPitch + eg::RiseTime, "--");
+
+    const auto projectBytes = [&] {
+        void* ptr = nullptr;
+        const auto size = plugin.call(effGetChunk, 0, 0, &ptr);
+        const auto* data = static_cast<const uint8_t*>(ptr);
+        return std::vector<uint8_t>(data, data + size);
+    };
+    // Algorithm 16 has only OP1 as a carrier. Test exclusions and exact
+    // restoration when a macro is moved back to zero.
+    plugin.set(463, 0);
+    plugin.set(549, 15.0f / 31);
+    plugin.set(egExclude + 1, 1);
+    auto before = projectBytes();
+    plugin.set(egMaster + eg::CarrierBody, 1);
+    auto extended = projectBytes();
+    assert(extended[4] == 9 && extended.back() == 2);
+    assert(extended[firstOp + 2] < before[firstOp + 2]);
+    extended[firstOp + 2] = before[firstOp + 2];
+    assert(extended == before);
+    plugin.set(egMaster + eg::CarrierBody, 0.5f);
+    assert(projectBytes() == before);
+    plugin.set(egMaster + eg::Texture, 1);
+    const auto texture = projectBytes();
+    assert(texture[firstOp + 2] == before[firstOp + 2]);
+    assert(texture[firstOp + fm2::operatorControls + 2] == before[firstOp + fm2::operatorControls + 2]);
+    assert(texture[firstOp + 2 * fm2::operatorControls + 2] < before[firstOp + 2 * fm2::operatorControls + 2]);
+    plugin.set(egExclude + 1, 0);
+    assert(plugin.call(effSetChunk, 0, before.size(), before.data()));
+    assert(projectBytes() == before);
+    plugin.expectText(egPitch + eg::Peak, "+6.00");
+    plugin.expectText(egExclude + 1, "Exclude");
+    plugin.expectText(egMaster + eg::Texture, "+0%");
+    puts("PASS  nonlinear timing, native edit isolation, dwell sharing, preset and pitch SysEx, role-aware macros and project compatibility");
+}
+
 void testFullSoundSync()
 {
     Instance plugin;
@@ -1050,6 +1166,18 @@ void testPatternFiles()
         assert(plugin.call(effSetChunk, 0, project.size(), project.data()));
         plugin.expectText(slotParam, "03");
         plugin.expectText(patchSlot, "11");
+        assert(plugin.effect->getParameter(plugin.effect, 463) == 0);
+
+        plugin.tap(egKick);
+        plugin.set(egExclude + 5, 1);
+        plugin.tap(savePatch);
+        waitForStatus(plugin, "Saved");
+        plugin.set(egExclude + 5, 0);
+        plugin.set(egPitch + eg::Peak, 0.5f);
+        plugin.tap(loadPatch);
+        waitForStatus(plugin, "Loaded");
+        plugin.expectText(egExclude + 5, "Exclude");
+        plugin.expectText(egPitch + eg::Peak, "+6.00");
         assert(plugin.effect->getParameter(plugin.effect, 463) == 0);
 
         plugin.set(editorToggle, 0);
@@ -1337,5 +1465,6 @@ int main()
     testDefaultPitch();
     testPatternFiles();
     testEnvelopeAndStop();
+    testModernEnvelopes();
     testFullSoundSync();
 }

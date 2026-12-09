@@ -19,7 +19,7 @@ python3 tools/release.py ../sdk --zig /path/to/zig
 ```
 
 The script generates the skin assets, links the Cortex-A17 ARMv7 hard-float
-plugin, validates the manifest and bindings, and runs the SDK host simulator.
+plugin, validates the manifest and bindings, and runs the plugin regression suite. The SDK host simulator probes the plugin ABI and parameter bindings.
 It writes the full install ZIP to `dist/`. The install folder contains the
 manifest, version metadata, binary and complete plugin skins. The supplied
 ZIP is a build of this source, with its checksum in
@@ -52,7 +52,7 @@ an ARM64 build require separate host testing.
 Local tests cover transport, gate, chance, step editing, copy, legacy
 project recall, default and fixed pitches, MIDI note-offs and numbered file
 save/load including a backed-up file restored under a different number.
-The ARMv7 package also loads and runs in the SDK simulator under QEMU.
+Use an ARM host simulator under QEMU to verify that the packaged ARMv7 binary loads and exposes its parameters.
 
 On the target MPC, check touchscreen and wheel response, MIDI playback and
 recording while editing, saving to a real USB or SD volume, and loading a

@@ -27,6 +27,13 @@ INDUSTRIAL = (
 )
 FM_EDITOR, STEP_GATE = LOAD_VOICE + 1, LOAD_VOICE + 2
 SAVE_MIDI, LOAD_MIDI, SAVE_PATCH, LOAD_PATCH, PATCH_SLOT = range(STEP_GATE + 64, STEP_GATE + 69)
+MASTER = PATCH_SLOT + 1
+OP_ENVELOPE = MASTER + 7
+PITCH_ENVELOPE = OP_ENVELOPE + 6 * 7
+EXCLUDE, PRESET = PITCH_ENVELOPE + 8, PITCH_ENVELOPE + 14
+APPLY, KICK = PRESET + 6, PRESET + 12
+MASTER_LABELS = ("Attack", "Length", "Punch", "Snap", "Body", "Texture", "Tail")
+OP_ENVELOPE_LABELS = ("Attack", "Hold", "Transient Decay", "Knee Level", "Body Decay", "Sustain", "Release")
 PITCH_NAMES = tuple("C C# D D# E F F# G G# A A# B".split())
 INFO = {"version": 1, "type": "CompleteDescription"}
 BACKGROUND = "#110709"
@@ -211,70 +218,94 @@ def voice_switch(output, rect, **kwargs):
     return entry("Send Voice", "Button", data, rect, **kwargs)
 
 
-def fm_page(output, op=None):
+def fm_page(output, page, op=None):
     image = Image.new("RGB", (1280, 628), BACKGROUND)
     paint = ImageDraw.Draw(image)
     slots = []
-    title = "Volca FM2" if op is None else f"Operator {op + 1} / 6"
-    caption(paint, (110, 53), title, 24)
-    routes = (("FM2 channel", 684, FM_CH),)
-    for name, x, index in routes if op is None else ():
-        caption(paint, (x+62, 53), name, 19)
-        slots.append(entry(name, "Value", {"version": 1, "handleName": "Data"},
-                           f"{x+122} 24 100 58", focus="Yes", binds=(("Data", handle(index)),)))
+    caption(paint, (110, 53), page if op is None else f"Operator {op + 1} / 6", 24)
+    if op is None:
+        caption(paint, (748, 53), "FM2 channel", 19)
+        slots.append(entry("FM2 channel", "Value", {"version": 1, "handleName": "Data"},
+                           "806 24 100 58", focus="Yes", binds=(("Data", handle(FM_CH)),)))
     slots.append(entry("Editor status", "Label", {"version": 1, "textStyle": style(24, argb(HIGHLIGHT)),
                       "type": "Value", "handleName": handle(STATUS)}, "928 24 328 58" if op is None else "994 24 270 58"))
     caption(paint, (87, 126) if op is None else (285, 53), "FM Out", 21)
     slots.append(entry("FM Out", "Value", {"version": 1, "handleName": "Data"}, "155 100 100 58" if op is None else "350 24 100 58",
                        focus="Yes", binds=(("Data", handle(SYSEX_OUT)),)))
     slots.append(voice_switch(output, "1018 100 228 53" if op is None else "756 25 228 53"))
-    if op is None:
-        caption(paint, (520, 126), "Send Voice loads the MPC voice for editing.", 20)
+    footer = ()
+    if page == "Master":
         groups = [
-            ("Envelopes", ("Mod attack", "Mod decay", "Carrier attack", "Carrier decay"), range(MACROS, MACROS+4)),
-            ("LFO and effects", ("LFO rate", "Pitch depth", "Chorus", "Reverb"), range(MACROS+4, MACROS+8)),
+            ("Transient", MASTER_LABELS[:4], range(MASTER, MASTER + 4)),
+            ("Decay and release", MASTER_LABELS[4:], range(MASTER + 4, MASTER + 7)),
+            ("Voice", ("Algorithm", "Feedback"), (ALGORITHM, ALGORITHM + 1)),
+        ]
+        footer = ("Positive Attack and Snap are faster. Positive Length, Body, Texture and Tail are longer.",
+                  "Punch deepens the transient drop. Body targets carriers. Snap and Texture target modulators.")
+    elif page == "Pitch Envelope":
+        groups = [
+            ("Pitch offset · st", ("Peak", "Bend target", "Held", "Start / return"), range(PITCH_ENVELOPE, PITCH_ENVELOPE + 4)),
+            ("Timing · est. ms", ("Rise", "Bend time", "Settle", "Return time"), range(PITCH_ENVELOPE + 4, PITCH_ENVELOPE + 8)),
+        ]
+        slots.append(command(output, "Kick Drop", "kick-drop", KICK, 526, 221, 200, 58))
+        caption(paint, (626, 301), "+6 st to zero", 18, MUTED)
+        footer = ("Pitch starts at Start / Return and goes through Peak and Bend to Held.",
+                  "On key-up it moves from the current pitch to Start / Return.")
+    elif page == "Volca CC":
+        groups = [
+            ("Hardware envelopes", ("Mod attack", "Mod decay", "Carrier attack", "Carrier decay"), range(MACROS, MACROS + 4)),
+            ("LFO and effects", ("LFO rate", "Pitch depth", "Chorus", "Reverb"), range(MACROS + 4, MACROS + 8)),
             ("Voice", ("Algorithm",), (ALGORITHM,)),
         ]
     else:
-        slots.append(command(output, "Zero OP Envelope", "zero-envelope", PATTERN_STATUS + 1 + op,
-                             475, 25, 252, 53))
         start = FM_FIRST + op * OP_FIELDS
-        caption(paint, (640, 591), "Higher rate = faster. A carrier shapes volume. A modulator shapes tone.", 24, MUTED)
-        groups = [
-            ("Operator tuning", ("Output level", "Coarse tune", "Fine tune", "Detune"), range(start, start+4)),
-            ("Envelope speed", ("R1  Attack", "R2  After attack", "R3  Into hold", "R4  Release"), range(start+4, start+8)),
-            ("Target level", ("L1  Attack end", "L2  Next level", "L3  Held level", "L4  Start / end"), range(start+8, start+12)),
-            ("Operator / Voice", ("Osc. mode", "Operator on", "Algorithm", "Feedback"), (start+12, start+13, ALGORITHM, ALGORITHM+1)),
-        ]
+        tuning = ("Tuning", ("Output level", "Coarse tune", "Fine tune", "Detune"), range(start, start + 4))
+        if page == "Raw":
+            slots.append(command(output, "Zero OP Envelope", "zero-envelope", PATTERN_STATUS + 1 + op,
+                                 475, 25, 252, 53))
+            groups = [
+                tuning,
+                ("Envelope rate", ("R1  Attack", "R2  After attack", "R3  Into sustain", "R4  Release"), range(start + 4, start + 8)),
+                ("Target level", ("L1  Attack end", "L2  Next level", "L3  Held level", "L4  Start / end"), range(start + 8, start + 12)),
+                ("Operator / Voice", ("Osc. mode", "Operator on", "Algorithm", "Feedback"), (start + 12, start + 13, ALGORITHM, ALGORITHM + 1)),
+            ]
+            footer = ("R1 moves L4 → L1, R2 moves L1 → L2, R3 moves L2 → L3. Key-up uses R4 to return to L4.",)
+        else:
+            env = OP_ENVELOPE + op * 7
+            groups = [
+                tuning,
+                ("Timing · est. ms", tuple(OP_ENVELOPE_LABELS[i] for i in (0, 1, 2, 4)), (env, env + 1, env + 2, env + 4)),
+                ("Levels / release", tuple(OP_ENVELOPE_LABELS[i] for i in (3, 5, 6)) + ("Template",), (env + 3, env + 5, env + 6, PRESET + op)),
+                ("Operator", ("Osc. mode", "Operator on", "Master edits"), (start + 12, start + 13, EXCLUDE + op)),
+            ]
+            slots.append(command(output, "Apply Template", "apply-envelope", APPLY + op, 750, 459, 220, 53))
+            footer = ("Hold uses the transient stage when Knee matches the attack peak. Release is in estimated ms.",
+                      "For the native rates and levels, cycle the Patterns tab to Raw 1–6.")
 
     qlinks = {f"Q-Link {i}": -1 for i in range(1, 17)}
     bounds = []
-    heading_y, first_row, row_spacing = (190, 224, 91) if op is None else (133, 174, 100)
-    control_height = 68
-    control = "FM Value" if op is None else "Operator Value"
-    label_offset, value_offset, value_width = (82, 167, 124) if op is None else (65, 130, 96)
+    heading_y, first_row, row_spacing = (187, 215, 83) if op is None else (139, 166, 92)
     for column, (heading, labels, indices) in enumerate(groups):
-        x = (80 + column * 420) if op is None else (10 + column * 244)
-        caption(paint, (x + (148 if op is None else 112), heading_y), heading, 25 if op is None else 19)
-        bounds.append(f"{x+value_offset-8} {first_row-10} {value_width+16} {row_spacing * (len(labels) - 1) + control_height + 20}")
+        x = 11 + column * 245
+        caption(paint, (x + 115, heading_y), heading, 20)
+        bounds.append(f"{x+119} {first_row-8} 122 {row_spacing * (len(labels) - 1) + 84}")
         for row, (label, index) in enumerate(zip(labels, indices)):
             y = first_row + row * row_spacing
-            if op is not None and column in (1, 2):
-                details = (("L4 → L1", "L1 → L2", "L2 → L3", "Key up → L4"),
-                           ("First target", "Second target", "While held", "After release"))
-                caption(paint, (x+label_offset, y+21), label, 16)
-                caption(paint, (x+label_offset, y+48), details[column-1][row], 16, MUTED)
-            else:
-                caption(paint, (x+label_offset, y+control_height//2), label, 20 if op is None else 17)
-            slots.append(entry(label, control, {"version": 1, "handleName": "Data"},
-                               f"{x+value_offset} {y} {value_width} {control_height}", focus="Yes", binds=(("Data", handle(index)),)))
+            lines = ("Transient", "Decay") if label == "Transient Decay" else (label,)
+            for j, line in enumerate(lines):
+                caption(paint, (x + 61, y + 34 + (2 * j - len(lines) + 1) * 10), line, 16)
+            slots.append(entry(label, "Envelope Value", {"version": 1, "handleName": "Data"},
+                               f"{x+127} {y} 106 68", focus="Yes", binds=(("Data", handle(index)),)))
             qlinks[f"Q-Link {13+column-4*row}"] = index
-    diagram_y = 303 if op is None else 160
+    for i, line in enumerate(footer):
+        caption(paint, (640, 556 + i * 27), line, 18, MUTED)
+
+    diagram_y = 214 if op is None else 160
     for index in range(len(ALGORITHMS)):
         slots.append(image_widget(f"Algorithm {index+1} routing", f"routing-{index+1:02}.png",
                                   f"990 {diagram_y} {WIDTH} {HEIGHT}",
                                   invalid=(f"IndexedEnabling/{index}/32/{handle(ALGORITHM)}",)))
-    filename = "fm2.png" if op is None else f"operator-{op+1}.png"
+    filename = f"{page.lower().replace(' ', '-')}{'' if op is None else f'-{op + 1}'}.png"
     image.save(output / filename)
     enabled = f"IndexedEnabling/1/2/{handle(FM_EDITOR)}"
     for widget in slots:
@@ -293,10 +324,14 @@ def fm_page(output, op=None):
             slots.append(entry(name, "Value", {"version": 1, "handleName": "Data"},
                                f"{x+114} 24 100 58", focus="Yes", binds=(("Data", handle(param)),)))
     slots.append(editor_switch(output, "787 100 204 52" if op is None else "1058 99 204 52"))
-    root = definition(slots)
-    return {"version": 1, "tabName": "Volca" if op is None else f"OP {op+1}",
-            "fnKeyIndex": 4 if op is None else 5, "fnKeySubIndex": 0 if op is None else op,
-            "componentDefinition": root, "qlinkBoundsData": bounds}, qlinks
+    if op is None:
+        key, sub, tab = 4, ("Master", "Pitch Envelope", "Volca CC").index(page), "Pitch EG" if page == "Pitch Envelope" else page
+    elif page == "Raw":
+        key, sub, tab = 6, op + 1, f"Raw {op + 1}"
+    else:
+        key, sub, tab = 5, op, f"OP {op + 1}"
+    return {"version": 1, "tabName": tab, "fnKeyIndex": key, "fnKeySubIndex": sub,
+            "componentDefinition": definition(slots), "qlinkBoundsData": bounds}, qlinks
 
 
 def patterns_page(output):
@@ -356,11 +391,10 @@ def build(output):
     pitch_display = value_slot("Pitch display", 144, 72)
     pitch_display["value"]["ignoreMousePresses"] = True
     components.append(pitch_display)
-    for name, width in (("FM Value", 124), ("Operator Value", 96)):
-        fm_value = value_slot(name, width, 68, text_size=38)
-        fm_value["value"]["actions"] = [{"version": 1, "onAction": "Mouse Down", "handler": "Q-Link",
-                                        "handleName": "Data", "additionalData": ""}]
-        components.append(fm_value)
+    fm_value = value_slot("Envelope Value", 106, 68, text_size=22)
+    fm_value["value"]["actions"] = [{"version": 1, "onAction": "Mouse Down", "handler": "Q-Link",
+                                    "handleName": "Data", "additionalData": ""}]
+    components.append(fm_value)
     build_routing(output, caption)
     assets(output)
     notes = [f"{PITCH_NAMES[n % 12]}{n // 12 - 2}" for n in range(128)]
@@ -403,18 +437,33 @@ def build(output):
     replacements[FM_EDITOR] = ["Off", "On"]
     for step in range(64):
         replacements[STEP_GATE + step] = ["Global", *percentages[1:]]
-    tabs = [page(i*16, i, output) for i in range(4)]
-    fm_tabs, fm_maps = zip(fm_page(output), *(fm_page(output, i) for i in range(6)))
-    tabs.extend(fm_tabs)
-    tabs.append(patterns_page(output))
+    times = ["—", *map(str, range(100))]
+    for multiplier in (10, 100, 1000, 10000):
+        times.extend(str(i * multiplier) for i in range(10, 100))
+    signed = ["0" if i == 0 else f"{i:+d}" for i in range(-100, 101)]
+    for i in range(7):
+        replacements[MASTER + i] = signed
+    for op in range(6):
+        for i in range(7):
+            replacements[OP_ENVELOPE + 7 * op + i] = percentages if i in (3, 5) else times
+        replacements[EXCLUDE + op] = ["Include", "Exclude"]
+        replacements[PRESET + op] = ["Choose", "Impulse", "Decay", "Dual Decay", "ADSR", "Swell", "Reverse"]
+    for i in range(4, 8):
+        replacements[PITCH_ENVELOPE + i] = times
+    knobs = {f"Q-Link {i}": -1 for i in range(1, 17)}
+    pages = [(page(i * 16, i, output), knobs) for i in range(4)]
+    pages += [fm_page(output, tab) for tab in ("Master", "Pitch Envelope", "Volca CC")]
+    pages += [fm_page(output, "Modern", i) for i in range(6)]
+    pages.append((patterns_page(output), knobs))
+    pages += [fm_page(output, "Raw", i) for i in range(6)]
+    tabs, fm_maps = zip(*pages)
     tui = {"pageData": {"version": 1, "componentDefinitions": {"version": 2, "importFiles": [],
                         "localComponentDefinitions": components}, "replacementStrings":
                         [{"key": handle(i), "value": values} for i, values in replacements.items()],
                         "info": INFO, "tabs": tabs}}
-    knobs = {f"Q-Link {i}": -1 for i in range(1, 17)}
     qlinks = {"version": 4, "info": INFO, "Screen Mode Q-Links": {"version": 4, "map": [
               {"Tab": tab["fnKeyIndex"]+1, "SubTab": tab["fnKeySubIndex"]+1, "Bank Direction": "Column", "Q-Links": mapping}
-              for tab, mapping in zip(tabs, [knobs]*4 + list(fm_maps) + [knobs])]},
+              for tab, mapping in zip(tabs, fm_maps)]},
               "Program Mode Q-Links": knobs}
     for filename, content in (("TUI.json", tui), ("Q-Links.json", qlinks)):
         (output / filename).write_text(json.dumps(content, separators=(",", ":")) + "\n")
